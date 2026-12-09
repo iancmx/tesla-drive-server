@@ -88,6 +88,9 @@ main{padding:14px 18px 30px}
 #nc{width:100%;display:block;background:#000}
 #buffering{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:600;letter-spacing:.02em;z-index:3}
 #buffering[hidden]{display:none}
+#ccOverlay{position:absolute;left:50%;transform:translateX(-50%);bottom:7%;max-width:92%;background:rgba(0,0,0,.78);color:#fff;font-size:clamp(17px,2.6vw,27px);font-weight:600;line-height:1.35;text-align:center;padding:6px 16px;border-radius:10px;pointer-events:none;z-index:2}
+#ccOverlay[hidden]{display:none}
+.watchctl .btn[aria-pressed="true"]{background:var(--accent-yt-fill);color:#fff;border-color:transparent}
 .watchtitle{font-size:20px;font-weight:600;line-height:1.35;margin-top:14px}
 .watchchannel{color:var(--sub);font-size:14.5px;margin-top:5px}
 .seekrow{display:flex;align-items:center;gap:14px;margin-top:14px;background:var(--surface);border-radius:12px;padding:8px 14px}
@@ -252,7 +255,7 @@ main{padding:14px 18px 30px}
 <div id="watchView">
   <main>
     <button class="backbtn" id="btnBack">&#8592; Back</button>
-    <div class="canvaswrap"><canvas id="nc" width="854" height="480"></canvas><div id="buffering" hidden>Buffering&hellip;</div></div>
+    <div class="canvaswrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div></div>
     <div class="watchtitle" id="npTitle">—</div>
     <div class="watchchannel" id="npChannel"></div>
     <div class="seekrow">
@@ -269,6 +272,8 @@ main{padding:14px 18px 30px}
       <button class="btn btn-minor" id="npStop">Stop</button>
       <label for="vol">Sound</label>
       <input type="range" id="vol" min="0" max="100" value="100">
+      <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
+      <select id="ccLang" aria-label="Caption language" hidden></select>
       <select id="qualityWatch" aria-label="Quality">
         <option value="360">360p</option>
         <option value="480">480p</option>
@@ -604,6 +609,7 @@ main{padding:14px 18px 30px}
         bp.style.left = bs + '%';
       } else { bf.style.display = 'none'; bp.style.display = 'none'; }
     }
+    updateCcOverlay();
   }
   setInterval(updateSeekUI, 250);
   function seekTo(target) {
@@ -715,6 +721,7 @@ main{padding:14px 18px 30px}
       }
       if (typeof info.duration === 'number' && info.duration > 0) durationSec = info.duration;
       wcInfo = info;
+      setupCaptions(info);
       if (it.provider === 'jellyfin') jfProgressStart(it.id, info.playSessionId);
       // The canvas takes the stream's real dimensions on this engine.
       var vt = (info.tracks || []).filter(function (t) { return t.kind === 'video' || t.kind === 'av'; })[0];
@@ -776,7 +783,125 @@ main{padding:14px 18px 30px}
     if (wcUiTimer) { clearInterval(wcUiTimer); wcUiTimer = null; }
     if (wcPlayer) { try { wcPlayer.destroy(); } catch (e) {} wcPlayer = null; }
     wcActive = false; wcInfo = null; wcFirstFrame = false;
+    resetCaptions();
   }
+
+  // ---- Closed captions (YouTube) -------------------------------------
+  // The server lists caption tracks in stream-info and normalizes the
+  // chosen track to plain cues; the client just renders the active cue
+  // over the canvas, driven by the player's clock.
+  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0;
+
+  function cueAt(cues, t) {
+    if (!cues || !cues.length) return null;
+    var lo = 0, hi = cues.length - 1, ans = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (cues[mid].start <= t) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    if (ans < 0) return null;
+    var c = cues[ans];
+    return (t < c.start + c.dur) ? c : null;
+  }
+
+  function ccPref() {
+    try { return localStorage.getItem('teslaCC') || ''; } catch (e) { return ''; }
+  }
+  function ccSavePref(v) {
+    try { if (v) localStorage.setItem('teslaCC', v); else localStorage.removeItem('teslaCC'); } catch (e) {}
+  }
+  function ccTrackKey(tr) { return tr.lang + '|' + (tr.auto ? 'auto' : 'manual'); }
+
+  function setupCaptions(info) {
+    var tracks = (info && info.captions) || [];
+    var btn = $('btnCC'), sel = $('ccLang');
+    ccCues = null; ccEnabled = false; ccLastText = null;
+    btn.setAttribute('aria-pressed', 'false');
+    if (!tracks.length) { btn.disabled = true; sel.hidden = true; sel.innerHTML = ''; updateCcOverlay(); return; }
+    btn.disabled = false;
+    sel.innerHTML = '';
+    tracks.forEach(function (tr) {
+      var o = document.createElement('option');
+      o.value = ccTrackKey(tr);
+      o.textContent = tr.name + (tr.auto ? ' (auto)' : '');
+      o.dataset.url = tr.url;
+      sel.appendChild(o);
+    });
+    // Restore the remembered choice when this video has that track.
+    var pref = ccPref();
+    if (pref && pref !== 'off') {
+      var want = tracks.filter(function (tr) { return ccTrackKey(tr) === pref; })[0];
+      if (want) {
+        sel.value = pref;
+        ccEnabled = true;
+        btn.setAttribute('aria-pressed', 'true');
+        sel.hidden = false;
+        loadCues(want);
+      }
+    }
+    updateCcOverlay();
+  }
+
+  function loadCues(track) {
+    var seq = ++ccLoadSeq;
+    ccCues = null;
+    fetch(withKey(track.url)).then(function (r) { return r.json(); }).then(function (data) {
+      if (seq !== ccLoadSeq) return;
+      ccCues = (data && data.ok && data.cues) || null;
+      updateCcOverlay();
+    }).catch(function () {
+      if (seq !== ccLoadSeq) return;
+      ccCues = null;
+      updateCcOverlay();
+    });
+  }
+
+  function updateCcOverlay() {
+    var ov = $('ccOverlay');
+    if (!ov) return;
+    var text = '';
+    if (ccEnabled && ccCues && wcPlayer) {
+      var c = cueAt(ccCues, wcPlayer.position());
+      if (c) text = c.text;
+    }
+    if (text === ccLastText) return;
+    ccLastText = text;
+    ov.textContent = text;
+    ov.hidden = !text;
+  }
+
+  function resetCaptions() {
+    ccLoadSeq++;
+    ccCues = null; ccEnabled = false; ccLastText = null;
+    var ov = $('ccOverlay');
+    if (ov) { ov.hidden = true; ov.textContent = ''; }
+    var btn = $('btnCC'), sel = $('ccLang');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-pressed', 'false'); }
+    if (sel) { sel.hidden = true; sel.innerHTML = ''; }
+  }
+
+  $('btnCC').onclick = function () {
+    if ($('btnCC').disabled) return;
+    ccEnabled = !ccEnabled;
+    $('btnCC').setAttribute('aria-pressed', ccEnabled ? 'true' : 'false');
+    $('ccLang').hidden = !ccEnabled;
+    if (ccEnabled) {
+      var sel = $('ccLang');
+      var tr = (wcInfo && wcInfo.captions || []).filter(function (t) { return ccTrackKey(t) === sel.value; })[0];
+      ccSavePref(sel.value);
+      if (tr) loadCues(tr);
+    } else {
+      ccSavePref('off');
+    }
+    updateCcOverlay();
+  };
+  $('ccLang').onchange = function () {
+    if (!ccEnabled) return;
+    var sel = $('ccLang');
+    var tr = (wcInfo && wcInfo.captions || []).filter(function (t) { return ccTrackKey(t) === sel.value; })[0];
+    ccSavePref(sel.value);
+    if (tr) loadCues(tr);
+  };
 
   function play(it) { startPlayback(it, 0); }
 

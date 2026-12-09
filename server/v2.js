@@ -180,6 +180,102 @@ function registerV2(app, { ytDlp }) {
     return { video, audio: audios[0], heights: [...new Set(videos.map((f) => f.height))].sort((a, b) => b - a) };
   }
 
+  // ---- YouTube captions ----------------------------------------------
+  // yt-dlp's -J carries `subtitles` (manual) and `automatic_captions`
+  // (YouTube ASR), each lang -> format list. We hand the client a token
+  // URL per track; the captions endpoint fetches the json3 file
+  // server-side and returns normalized cues, so the client never deals
+  // with caption formats or cross-origin fetches.
+  function findCaptionFormat(trackMap, lang) {
+    const fmts = (trackMap && trackMap[lang]) || [];
+    return fmts.find((f) => f && f.ext === 'json3' && f.url) || fmts.find((f) => f && f.url) || null;
+  }
+
+  function pickCaptionTracks(info, videoId) {
+    const out = [];
+    const seen = new Set();
+    const mkRefresh = (auto, lang) => async () => {
+      const fresh = await resolveYouTubeFormats(videoId);
+      const f = findCaptionFormat(auto ? fresh.automatic_captions : fresh.subtitles, lang);
+      if (!f) throw new Error('caption track gone on re-resolve');
+      return f.url;
+    };
+    const addFrom = (trackMap, auto) => {
+      if (!trackMap) return;
+      const langs = Object.keys(trackMap).sort((a, b) =>
+        (a === 'en' || a.startsWith('en-') ? 0 : 1) - (b === 'en' || b.startsWith('en-') ? 0 : 1) || a.localeCompare(b));
+      for (const lang of langs) {
+        if (out.length >= 20 || seen.has(lang)) continue;
+        const f = findCaptionFormat(trackMap, lang);
+        if (!f) continue;
+        seen.add(lang);
+        const tok = putMediaToken({ kind: 'caption', url: f.url, mime: 'application/json', refresh: mkRefresh(auto, lang) });
+        out.push({ lang, name: f.name || lang, auto, url: '/api/v2/captions/' + tok });
+      }
+    };
+    addFrom(info.subtitles, false);
+    addFrom(info.automatic_captions, true);
+    return out;
+  }
+
+  function parseJson3Cues(text) {
+    const doc = JSON.parse(text);
+    const raw = [];
+    for (const ev of doc.events || []) {
+      if (!ev.segs) continue;
+      const t = ev.segs.map((s) => s.utf8 || '').join('').replace(/\s+/g, ' ').trim();
+      if (!t) continue;
+      raw.push({ start: (ev.tStartMs || 0) / 1000, dur: ev.dDurationMs ? ev.dDurationMs / 1000 : null, text: t });
+    }
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i].dur == null) {
+        const next = raw[i + 1];
+        raw[i].dur = next ? Math.min(5, Math.max(0.5, next.start - raw[i].start)) : 2;
+      }
+    }
+    return raw;
+  }
+
+  async function fetchText(urlStr) {
+    let current = urlStr;
+    for (let hop = 0; hop < 4; hop++) {
+      const { up } = await openUpstream(current, { method: 'GET', headers: {} });
+      if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location) {
+        up.resume();
+        current = new URL(up.headers.location, current).toString();
+        continue;
+      }
+      if (up.statusCode !== 200) { up.resume(); const err = new Error('upstream ' + up.statusCode); err.statusCode = up.statusCode; throw err; }
+      const chunks = [];
+      let size = 0;
+      for await (const ch of up) { size += ch.length; if (size > 4 * 1024 * 1024) throw new Error('caption file too large'); chunks.push(ch); }
+      return Buffer.concat(chunks).toString('utf8');
+    }
+    throw new Error('too many redirects');
+  }
+
+  app.get('/api/v2/captions/:token', async (req, res) => {
+    const entry = getMediaToken(String(req.params.token || ''));
+    if (!entry || entry.kind !== 'caption') return res.status(404).json({ ok: false, error: 'unknown caption track' });
+    try {
+      if (!entry.cues) {
+        let text;
+        try { text = await fetchText(entry.url); }
+        catch (e) {
+          if ((e.statusCode === 403 || e.statusCode === 410) && entry.refresh) {
+            entry.url = await entry.refresh();
+            text = await fetchText(entry.url);
+          } else throw e;
+        }
+        entry.cues = parseJson3Cues(text);
+      }
+      res.json({ ok: true, cues: entry.cues });
+    } catch (e) {
+      console.error('[v2] captions failed: ' + e.message);
+      res.status(502).json({ ok: false, error: 'captions-failed', detail: e.message });
+    }
+  });
+
   app.get('/api/v2/stream-info', async (req, res) => {
     const provider = String(req.query.provider || 'youtube');
     if (provider !== 'youtube') {
@@ -192,11 +288,11 @@ function registerV2(app, { ytDlp }) {
       const t0 = Date.now();
       let info = await resolveYouTubeFormats(id);
       if (info.is_live) {
-        return res.status(422).json({ ok: false, error: 'live-not-supported', detail: 'Live streams stay on the MPEG-1 engine for now.' });
+        return res.status(422).json({ ok: false, error: 'live-not-supported', detail: 'Live streams are not supported by the modern player yet.' });
       }
       let picked = pickYouTubeTracks(info, quality);
       if (!picked) {
-        return res.status(422).json({ ok: false, error: 'no-h264-formats', detail: 'No H.264/AAC DASH formats for this video; use the MPEG-1 engine.' });
+        return res.status(422).json({ ok: false, error: 'no-h264-formats', detail: 'No H.264/AAC DASH formats for this video.' });
       }
       const mkRefresh = (itag) => async () => {
         const fresh = await resolveYouTubeFormats(id);
@@ -217,6 +313,7 @@ function registerV2(app, { ytDlp }) {
             sampleRate: picked.audio.asr || 44100, channels: 2, url: '/api/v2/media/' + aTok },
         ],
         heights: picked.heights,
+        captions: pickCaptionTracks(info, id),
       });
     } catch (e) {
       console.error('[v2] stream-info v=' + id + ' failed: ' + (e.type || 'error') +

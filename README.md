@@ -40,9 +40,11 @@ Jellyfin ─► your Jellyfin server provides a direct-play stream
   same-origin relay is unavoidable. All demuxing, decoding, sync and
   rendering happens in the car.
 - **Two tabs:** YouTube (search, trending, channels, optional
-  personalized feeds, optional Google sign-in) and Jellyfin (connect
-  with your server address + username + password; Continue Watching
-  with resume points; playback progress syncs back to Jellyfin).
+  personalized feeds, optional Google sign-in, closed captions —
+  manual or auto-generated, rendered over the picture) and Jellyfin
+  (connect with your server address + username + password; Continue
+  Watching with resume points; playback progress syncs back to
+  Jellyfin).
 
 ### Limitations
 
@@ -133,7 +135,7 @@ Browse: `GET /api/search`, `/api/trending`, `/api/info`,
 `/api/channel`, `/api/feed?kind=`, `/api/session`.
 Playback (v2): `GET /api/v2/providers`,
 `GET /api/v2/stream-info?provider=youtube&v=<id>[&quality=720]`,
-`GET|HEAD /api/v2/media/:token`,
+`GET|HEAD /api/v2/media/:token`, `GET /api/v2/captions/:token`,
 `GET /api/v2/jellyfin/{libraries,items,resume,image}`,
 `GET /api/v2/jellyfin/stream-info?id=<itemId>`,
 `POST /api/v2/jellyfin/{connect,disconnect,progress}`,

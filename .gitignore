@@ -3,3 +3,6 @@ node_modules/
 config/cookies.txt
 probe-reports/
 *.log
+.env.integrations
+.claude/
+.impeccable/config.local.json

@@ -35,6 +35,19 @@ RUN_ARGS="-d --name tesla-drive --restart unless-stopped -p 8742:8742
   -e PORT=8742 -e HOST=0.0.0.0 -e YT_DLP_COOKIES=/config/cookies.txt
   -v $PWD/config:/config"
 
+# Optional integrations (Jellyfin, YouTube sign-in): taken from the
+# environment when exported (name-only -e passes the value through),
+# or from .env lines via a filtered env file. Values never printed.
+for KEY in JELLYFIN_URL JELLYFIN_API_KEY JELLYFIN_USER JELLYFIN_PASSWORD YT_OAUTH_CLIENT_ID YT_OAUTH_CLIENT_SECRET; do
+  if [ -n "${!KEY:-}" ]; then
+    RUN_ARGS="$RUN_ARGS -e $KEY"
+  fi
+done
+if [ -f .env ] && grep -qE '^(JELLYFIN_URL|JELLYFIN_API_KEY|JELLYFIN_USER|JELLYFIN_PASSWORD|YT_OAUTH_CLIENT_ID|YT_OAUTH_CLIENT_SECRET)=' .env; then
+  grep -E '^(JELLYFIN_URL|JELLYFIN_API_KEY|JELLYFIN_USER|JELLYFIN_PASSWORD|YT_OAUTH_CLIENT_ID|YT_OAUTH_CLIENT_SECRET)=' .env > .env.integrations
+  RUN_ARGS="$RUN_ARGS --env-file $PWD/.env.integrations"
+fi
+
 if [ -n "$TOKEN" ]; then
   # Intentionally unquoted: RUN_ARGS is a flag list.
   docker run $RUN_ARGS -e "TESLA_ACCESS_TOKEN=$TOKEN" tesla-drive

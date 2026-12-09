@@ -14,6 +14,7 @@
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const express = require('express');
 const { URL } = require('url');
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -87,6 +88,8 @@ async function fetchJson(urlStr, opts = {}) {
 //          Promise<stdout>, rejecting with .type/.stderr on failure.
 // ---------------------------------------------------------------------
 function registerV2(app, { ytDlp }) {
+  // server.js parses JSON per-route; the v2 POST endpoints need it too.
+  app.use('/api/v2', express.json({ limit: '64kb' }));
 
   // ---- media range proxy -------------------------------------------
   async function proxyMedia(req, res) {
@@ -148,7 +151,7 @@ function registerV2(app, { ytDlp }) {
     res.json({
       ok: true,
       providers: {
-        youtube: { ready: true },
+        youtube: { ready: true, oauth: !!((process.env.YT_OAUTH_CLIENT_ID || '') && (process.env.YT_OAUTH_CLIENT_SECRET || '')) },
         jellyfin: { ready: jellyfinConfigured(), url: JELLYFIN_URL || null },
       },
     });
@@ -223,50 +226,139 @@ function registerV2(app, { ytDlp }) {
   });
 
   // ---- Jellyfin provider -------------------------------------------
+  // Two ways in: (a) env config (JELLYFIN_URL + JELLYFIN_API_KEY or
+  // JELLYFIN_USER/JELLYFIN_PASSWORD) as a standing connection, or
+  // (b) the client connects from its own form — the server performs
+  // AuthenticateByName once and keeps a session; the password is
+  // used for that one call and never stored or logged.
   const JELLYFIN_URL = (process.env.JELLYFIN_URL || '').replace(/\/+$/, '');
   const JELLYFIN_API_KEY = process.env.JELLYFIN_API_KEY || '';
   const JELLYFIN_USER = process.env.JELLYFIN_USER || '';
   const JELLYFIN_PASSWORD = process.env.JELLYFIN_PASSWORD || '';
-  const jfAuth = { token: JELLYFIN_API_KEY || null, userId: null };
 
+  function jfAuthHeader(deviceId, token) {
+    let h = 'MediaBrowser Client="TeslaDrive", Device="Tesla Browser", DeviceId="' + deviceId + '", Version="2.1"';
+    if (token) h += ', Token="' + token + '"';
+    return h;
+  }
+  // A stable DeviceId per server+user: Jellyfin keys sessions off it,
+  // so it must never change between logins (and never collide).
+  function jfDeviceId(baseUrl, username) {
+    return 'td-' + crypto.createHash('sha256').update(baseUrl + '|' + username).digest('hex').slice(0, 24);
+  }
+
+  // A jf client: { baseUrl, token, userId, keyForUrl } — keyForUrl is
+  // appended as api_key to stream/image URLs (players can't always
+  // set headers; Jellyfin accepts the query form).
+  const envJf = { baseUrl: JELLYFIN_URL, token: JELLYFIN_API_KEY || null, userId: null, keyForUrl: JELLYFIN_API_KEY || null, ready: null };
   function jellyfinConfigured() {
     return !!(JELLYFIN_URL && (JELLYFIN_API_KEY || JELLYFIN_USER));
   }
-
-  const JF_CLIENT_HEADERS = {
-    'X-Emby-Authorization': 'MediaBrowser Client="TeslaDrive", Device="Tesla", DeviceId="tesla-drive-server", Version="2.0"',
-    'Content-Type': 'application/json',
-  };
-
-  async function jfLogin() {
-    if (jfAuth.token && jfAuth.userId) return jfAuth;
-    if (JELLYFIN_API_KEY) {
-      jfAuth.token = JELLYFIN_API_KEY;
-      const users = await fetchJson(JELLYFIN_URL + '/Users', { headers: { 'X-Emby-Token': jfAuth.token } });
-      const u = (users || []).find((x) => !x.Policy || !x.Policy.IsHidden) || (users || [])[0];
-      if (!u) throw new Error('Jellyfin: no user found for API key');
-      jfAuth.userId = u.Id;
-      return jfAuth;
+  async function jfEnvClient() {
+    if (envJf.userId) return envJf;
+    if (!envJf.ready) {
+      envJf.ready = (async () => {
+        if (JELLYFIN_API_KEY) {
+          const users = await fetchJson(JELLYFIN_URL + '/Users', { headers: { 'X-Emby-Token': JELLYFIN_API_KEY } });
+          const u = (users || []).find((x) => !x.Policy || !x.Policy.IsHidden) || (users || [])[0];
+          if (!u) throw new Error('Jellyfin: no user found for API key');
+          envJf.userId = u.Id;
+          return envJf;
+        }
+        const r = await fetchJson(JELLYFIN_URL + '/Users/AuthenticateByName', {
+          method: 'POST',
+          headers: { Authorization: jfAuthHeader('tesla-drive-server', null), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ Username: JELLYFIN_USER, Pw: JELLYFIN_PASSWORD }),
+        });
+        envJf.token = r.AccessToken;
+        envJf.keyForUrl = r.AccessToken;
+        envJf.userId = r.User && r.User.Id;
+        return envJf;
+      })();
     }
-    const r = await fetchJson(JELLYFIN_URL + '/Users/AuthenticateByName', {
-      method: 'POST', headers: JF_CLIENT_HEADERS,
-      body: JSON.stringify({ Username: JELLYFIN_USER, Pw: JELLYFIN_PASSWORD }),
-    });
-    jfAuth.token = r.AccessToken;
-    jfAuth.userId = r.User && r.User.Id;
-    return jfAuth;
+    return envJf.ready;
   }
 
-  async function jfGet(pathname) {
-    const { token } = await jfLogin();
-    return fetchJson(JELLYFIN_URL + pathname, { headers: { 'X-Emby-Token': token } });
+  const jfSessions = new Map(); // sid -> { client, lastSeen }
+  const JF_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+  function jfSessionClient(sid) {
+    if (!sid) return null;
+    const s = jfSessions.get(String(sid));
+    if (!s) return null;
+    if (Date.now() - s.lastSeen > JF_SESSION_TTL_MS) { jfSessions.delete(String(sid)); return null; }
+    s.lastSeen = Date.now();
+    return s.client;
   }
+  async function getJfClient(req) {
+    const sid = (req.query && req.query.jf) || (req.body && req.body.jf) || '';
+    const c = jfSessionClient(sid);
+    if (c) return c;
+    if (jellyfinConfigured()) return jfEnvClient();
+    return null;
+  }
+  function jfGet(client, pathname) {
+    return fetchJson(client.baseUrl + pathname, { headers: { 'X-Emby-Token': client.token } });
+  }
+  function mapJfItem(it) {
+    const ud = it.UserData || {};
+    return {
+      id: it.Id, title: it.Name, type: it.Type,
+      series: it.SeriesName || null,
+      season: it.ParentIndexNumber != null ? it.ParentIndexNumber : null,
+      episode: it.IndexNumber != null ? it.IndexNumber : null,
+      year: it.ProductionYear || null,
+      duration: it.RunTimeTicks ? Math.round(it.RunTimeTicks / 1e7) : null,
+      imageTag: (it.ImageTags && it.ImageTags.Primary) || null,
+      backdropTag: (it.BackdropImageTags && it.BackdropImageTags[0]) || null,
+      played: !!ud.Played,
+      playedPct: typeof ud.PlayedPercentage === 'number' ? Math.round(ud.PlayedPercentage) : null,
+      resumeSec: ud.PlaybackPositionTicks ? Math.round(ud.PlaybackPositionTicks / 1e7) : null,
+    };
+  }
+
+  app.post('/api/v2/jellyfin/connect', async (req, res) => {
+    const body = req.body || {};
+    const baseUrl = String(body.url || '').trim().replace(/\/+$/, '');
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '');
+    if (!/^https?:\/\//i.test(baseUrl) || !username) {
+      return res.status(400).json({ ok: false, error: 'bad-request', detail: 'Server address and username are required.' });
+    }
+    try {
+      const r = await fetchJson(baseUrl + '/Users/AuthenticateByName', {
+        method: 'POST',
+        headers: { Authorization: jfAuthHeader(jfDeviceId(baseUrl, username), null), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Username: username, Pw: password }),
+      });
+      if (!r || !r.AccessToken || !r.User) throw new Error('unexpected auth response');
+      const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken };
+      const sid = crypto.randomBytes(18).toString('base64url');
+      jfSessions.set(sid, { client, lastSeen: Date.now() });
+      if (jfSessions.size > 50) jfSessions.delete(jfSessions.keys().next().value);
+      let serverName = '';
+      try {
+        const pub = await fetchJson(baseUrl + '/System/Info/Public', {});
+        serverName = (pub && pub.ServerName) || '';
+      } catch (e) { /* name is cosmetic */ }
+      console.log('[v2] jellyfin connect ok user=' + r.User.Name + ' server=' + baseUrl);
+      res.json({ ok: true, session: sid, user: { id: r.User.Id, name: r.User.Name }, server: { name: serverName, url: baseUrl } });
+    } catch (e) {
+      console.error('[v2] jellyfin connect failed: ' + e.message);
+      res.status(401).json({ ok: false, error: 'connect-failed', detail: 'Could not sign in — check the address, username and password.' });
+    }
+  });
+
+  app.post('/api/v2/jellyfin/disconnect', (req, res) => {
+    const sid = (req.body && req.body.jf) || '';
+    if (sid) jfSessions.delete(String(sid));
+    res.json({ ok: true });
+  });
 
   app.get('/api/v2/jellyfin/libraries', async (req, res) => {
-    if (!jellyfinConfigured()) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     try {
-      const { userId } = await jfLogin();
-      const views = await jfGet('/Users/' + userId + '/Views');
+      const views = await jfGet(client, '/Users/' + client.userId + '/Views');
       res.json({
         ok: true,
         libraries: (views.Items || []).map((v) => ({ id: v.Id, name: v.Name, type: v.CollectionType || 'mixed' })),
@@ -277,12 +369,28 @@ function registerV2(app, { ytDlp }) {
     }
   });
 
+  app.get('/api/v2/jellyfin/resume', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    try {
+      const q = new URLSearchParams({
+        Limit: '12', Recursive: 'true', MediaTypes: 'Video',
+        Fields: 'RunTimeTicks,SeriesName,IndexNumber,ParentIndexNumber',
+      });
+      const r = await jfGet(client, '/Users/' + client.userId + '/Items/Resume?' + q.toString());
+      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+    } catch (e) {
+      console.error('[v2] jellyfin resume failed: ' + e.message);
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+    }
+  });
+
   app.get('/api/v2/jellyfin/items', async (req, res) => {
-    if (!jellyfinConfigured()) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const library = String(req.query.library || '');
     if (!library) return res.status(400).json({ ok: false, error: 'library required' });
     try {
-      const { userId } = await jfLogin();
       const q = new URLSearchParams({
         ParentId: library, Recursive: 'true',
         IncludeItemTypes: 'Movie,Episode,Video',
@@ -290,32 +398,42 @@ function registerV2(app, { ytDlp }) {
         SortBy: 'DateCreated', SortOrder: 'Descending', Limit: '100',
       });
       if (req.query.q) q.set('SearchTerm', String(req.query.q));
-      const r = await jfGet('/Users/' + userId + '/Items?' + q.toString());
-      res.json({
-        ok: true,
-        items: (r.Items || []).map((it) => ({
-          id: it.Id, title: it.Name, type: it.Type,
-          series: it.SeriesName || null,
-          season: it.ParentIndexNumber != null ? it.ParentIndexNumber : null,
-          episode: it.IndexNumber != null ? it.IndexNumber : null,
-          year: it.ProductionYear || null,
-          duration: it.RunTimeTicks ? Math.round(it.RunTimeTicks / 1e7) : null,
-        })),
-      });
+      const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
+      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) {
       console.error('[v2] jellyfin items failed: ' + e.message);
       res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
     }
   });
 
+  app.get('/api/v2/jellyfin/image', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    const type = String(req.query.type || 'Primary');
+    if (!id || !/^(Primary|Backdrop|Thumb|Logo)$/.test(type)) return res.status(400).json({ ok: false, error: 'bad image request' });
+    const maxW = Math.min(800, Math.max(80, parseInt(req.query.maxWidth, 10) || 400));
+    const url = client.baseUrl + '/Items/' + encodeURIComponent(id) + '/Images/' + type +
+      '?maxWidth=' + maxW + '&api_key=' + encodeURIComponent(client.keyForUrl || client.token);
+    try {
+      const { up } = await openUpstream(url, { method: 'GET', headers: {} });
+      res.status(up.statusCode);
+      if (up.headers['content-type']) res.setHeader('Content-Type', up.headers['content-type']);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      up.pipe(res);
+    } catch (e) {
+      if (!res.headersSent) res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
+    }
+  });
+
   app.get('/api/v2/jellyfin/stream-info', async (req, res) => {
-    if (!jellyfinConfigured()) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
     try {
-      const { token, userId } = await jfLogin();
       const body = {
-        UserId: userId, StartTimeTicks: 0, IsPlayback: true, AutoOpenLiveStream: true,
+        UserId: client.userId, StartTimeTicks: 0, IsPlayback: true, AutoOpenLiveStream: true,
         DeviceProfile: {
           Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
           DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
@@ -323,18 +441,18 @@ function registerV2(app, { ytDlp }) {
           CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
         },
       };
-      const info = await fetchJson(JELLYFIN_URL + '/Items/' + id + '/PlaybackInfo', {
+      const info = await fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
         method: 'POST',
-        headers: { 'X-Emby-Token': token, 'Content-Type': 'application/json' },
+        headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       const ms = (info.MediaSources || [])[0];
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
       const rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
-      const abs = rel.startsWith('http') ? rel : JELLYFIN_URL + rel;
+      const abs = rel.startsWith('http') ? rel : client.baseUrl + rel;
       const sep = abs.includes('?') ? '&' : '?';
-      const withKey = JELLYFIN_API_KEY && !/api_key=/.test(abs) ? abs + sep + 'api_key=' + encodeURIComponent(token) : abs;
+      const withKey = client.keyForUrl && !/api_key=/.test(abs) ? abs + sep + 'api_key=' + encodeURIComponent(client.keyForUrl) : abs;
       const tok = putMediaToken({
         url: withKey, mime: 'video/mp4',
         refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.
@@ -345,6 +463,7 @@ function registerV2(app, { ytDlp }) {
       res.json({
         ok: true, provider: 'jellyfin', id,
         title: ms.Name || '', duration: ms.RunTimeTicks ? Math.round(ms.RunTimeTicks / 1e7) : null, live: false,
+        playSessionId: info.PlaySessionId || null,
         // Jellyfin serves one combined (muxed) stream: a single track
         // entry carries both codecs; the client demuxes both from it.
         tracks: [{
@@ -357,6 +476,148 @@ function registerV2(app, { ytDlp }) {
     } catch (e) {
       console.error('[v2] jellyfin stream-info failed: ' + e.message);
       res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+    }
+  });
+
+  // Playback progress, the way real Jellyfin clients report it: this
+  // is what drives Continue Watching / watched state on the server.
+  app.post('/api/v2/jellyfin/progress', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const b = req.body || {};
+    const itemId = String(b.itemId || '');
+    const event = String(b.event || 'progress');
+    if (!itemId || !/^(start|progress|stop)$/.test(event)) return res.status(400).json({ ok: false, error: 'bad progress report' });
+    const path = event === 'start' ? '/Sessions/Playing' : event === 'stop' ? '/Sessions/Playing/Stopped' : '/Sessions/Playing/Progress';
+    try {
+      await fetchJson(client.baseUrl + path, {
+        method: 'POST',
+        headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ItemId: itemId,
+          PlaySessionId: b.playSessionId || undefined,
+          PositionTicks: Math.round((Number(b.positionSec) || 0) * 1e7),
+          IsPaused: !!b.paused,
+          CanSeek: true,
+        }),
+      });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 120) });
+    }
+  });
+
+  // ---- YouTube sign-in (OAuth device flow) --------------------------
+  // The car shows a short code; the user approves on their phone at
+  // the verification URL; the browser polls here until Google issues
+  // tokens, which are returned to the car browser and stored there —
+  // the server never keeps a user's Google tokens. Needs Ian's own
+  // Google Cloud OAuth client (type: TVs and Limited Input devices)
+  // in YT_OAUTH_CLIENT_ID / YT_OAUTH_CLIENT_SECRET.
+  const YT_OAUTH_ID = process.env.YT_OAUTH_CLIENT_ID || '';
+  const YT_OAUTH_SECRET = process.env.YT_OAUTH_CLIENT_SECRET || '';
+  const YT_OAUTH_BASE = (process.env.YT_OAUTH_BASE || 'https://oauth2.googleapis.com').replace(/\/+$/, '');
+  const ytFlows = new Map(); // flowId -> { deviceCode, interval, expiresAt }
+
+  function postForm(url, params) {
+    return new Promise((resolve, reject) => {
+      const data = new URLSearchParams(params).toString();
+      const u = new URL(url);
+      const lib = u.protocol === 'http:' ? require('http') : require('https');
+      const rq = lib.request({
+        method: 'POST', hostname: u.hostname, port: u.port || (u.protocol === 'http:' ? 80 : 443),
+        path: u.pathname + u.search,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(data) },
+      }, (rs) => {
+        let buf = '';
+        rs.on('data', (c) => { buf += c; });
+        rs.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(buf); } catch (e) { /* leave null */ }
+          resolve({ status: rs.statusCode, json });
+        });
+      });
+      rq.on('error', reject);
+      rq.end(data);
+    });
+  }
+
+  app.get('/api/v2/youtube/oauth-status', (req, res) => {
+    res.json({ ok: true, configured: !!(YT_OAUTH_ID && YT_OAUTH_SECRET) });
+  });
+
+  app.post('/api/v2/youtube/device/start', async (req, res) => {
+    if (!YT_OAUTH_ID || !YT_OAUTH_SECRET) {
+      return res.status(501).json({ ok: false, error: 'oauth-not-configured', detail: 'Set YT_OAUTH_CLIENT_ID and YT_OAUTH_CLIENT_SECRET on the server.' });
+    }
+    try {
+      const r = await postForm(YT_OAUTH_BASE + '/device/code', {
+        client_id: YT_OAUTH_ID,
+        scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
+      });
+      if (!r.json || !r.json.device_code) throw new Error('device code request failed (' + r.status + ')');
+      const flow = crypto.randomBytes(12).toString('base64url');
+      ytFlows.set(flow, {
+        deviceCode: r.json.device_code,
+        interval: r.json.interval || 5,
+        expiresAt: Date.now() + (r.json.expires_in || 1800) * 1000,
+      });
+      if (ytFlows.size > 20) ytFlows.delete(ytFlows.keys().next().value);
+      res.json({
+        ok: true, flow,
+        user_code: r.json.user_code,
+        verification_url: r.json.verification_url || 'https://www.google.com/device',
+        expires_in: r.json.expires_in || 1800,
+        interval: r.json.interval || 5,
+      });
+    } catch (e) {
+      console.error('[v2] youtube device start failed: ' + e.message);
+      res.status(502).json({ ok: false, error: 'device-start-failed', detail: e.message.slice(0, 140) });
+    }
+  });
+
+  app.post('/api/v2/youtube/device/poll', async (req, res) => {
+    const flow = String((req.body && req.body.flow) || '');
+    const f = ytFlows.get(flow);
+    if (!f) return res.status(404).json({ ok: false, status: 'unknown-flow' });
+    if (Date.now() > f.expiresAt) { ytFlows.delete(flow); return res.json({ ok: false, status: 'expired' }); }
+    try {
+      const r = await postForm(YT_OAUTH_BASE + '/token', {
+        client_id: YT_OAUTH_ID, client_secret: YT_OAUTH_SECRET,
+        device_code: f.deviceCode,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      });
+      if (r.json && r.json.access_token) {
+        ytFlows.delete(flow);
+        return res.json({
+          ok: true, status: 'authorized',
+          access_token: r.json.access_token,
+          refresh_token: r.json.refresh_token || null,
+          expires_in: r.json.expires_in || 3600,
+        });
+      }
+      const err = (r.json && r.json.error) || '';
+      if (err === 'authorization_pending') return res.json({ ok: true, status: 'pending' });
+      if (err === 'slow_down') { f.interval += 5; return res.json({ ok: true, status: 'pending', interval: f.interval }); }
+      ytFlows.delete(flow);
+      return res.json({ ok: false, status: err === 'access_denied' ? 'denied' : (err || 'failed') });
+    } catch (e) {
+      res.status(502).json({ ok: false, status: 'poll-failed', detail: e.message.slice(0, 120) });
+    }
+  });
+
+  app.post('/api/v2/youtube/refresh', async (req, res) => {
+    const rt = String((req.body && req.body.refresh_token) || '');
+    if (!rt || !YT_OAUTH_ID || !YT_OAUTH_SECRET) return res.status(400).json({ ok: false, error: 'bad-request' });
+    try {
+      const r = await postForm(YT_OAUTH_BASE + '/token', {
+        client_id: YT_OAUTH_ID, client_secret: YT_OAUTH_SECRET,
+        refresh_token: rt, grant_type: 'refresh_token',
+      });
+      if (!r.json || !r.json.access_token) throw new Error('refresh failed (' + r.status + ')');
+      res.json({ ok: true, access_token: r.json.access_token, expires_in: r.json.expires_in || 3600 });
+    } catch (e) {
+      res.status(502).json({ ok: false, error: 'refresh-failed', detail: e.message.slice(0, 120) });
     }
   });
 }

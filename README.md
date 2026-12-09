@@ -296,6 +296,33 @@ QtWebEngine) cannot do here.
   browser's restrictions. The `/probe/` page exists to re-check what the
   car still allows.
 
+## Two tabs: YouTube & Jellyfin
+
+The client opens on a tab bar. **YouTube** is the original browse /
+search / trending surface. **Jellyfin** connects to your own server:
+enter its address, username and password in the tab — the password
+is used once for the sign-in call and never stored; TeslaDrive keeps
+a session and reports playback progress back, so Continue Watching,
+resume points and watched state stay true on your Jellyfin server.
+(Env config — `JELLYFIN_URL` + `JELLYFIN_API_KEY` — still works as a
+standing connection.) Design context: `PRODUCT.md` / `DESIGN.md`;
+client research notes: `docs/CLIENT-RESEARCH.md`.
+
+**YouTube sign-in (optional):** with a Google Cloud OAuth client the
+YouTube tab gains a "Sign in with your phone" card — the car shows a
+short code, you approve at google.com/device, and the tab gains your
+Subscriptions, Liked videos and Playlists (via the YouTube Data API,
+with tokens stored only in the car browser). One-time setup:
+
+1. In Google Cloud Console, create a project and enable the
+   **YouTube Data API v3**.
+2. Create an OAuth client of type **TVs and Limited Input devices**;
+   note its client ID and secret.
+3. Add both to `.env` next to `update.sh`:
+   `YT_OAUTH_CLIENT_ID=…` and `YT_OAUTH_CLIENT_SECRET=…`, then re-run
+   `./update.sh`. Until then the card simply doesn't appear; the
+   cookie-based personal feeds are unaffected.
+
 ## v2: WebCodecs pass-through engine
 
 The watch page has an **Engine** selector (Auto / WebCodecs / MPEG-1).

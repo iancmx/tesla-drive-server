@@ -296,6 +296,31 @@ QtWebEngine) cannot do here.
   browser's restrictions. The `/probe/` page exists to re-check what the
   car still allows.
 
+## v2: WebCodecs pass-through engine
+
+The watch page has an **Engine** selector (Auto / WebCodecs / MPEG-1).
+In WebCodecs mode the server never transcodes: it resolves the
+source's own H.264/AAC fragmented-MP4 streams and relays byte ranges
+through `/api/v2/media/<token>` (media hosts send no CORS headers a
+browser can use, so a same-origin relay is required; expired upstream
+signatures are re-resolved transparently). The client demuxes with
+mp4box.js (BSD-3-Clause, vendored) and decodes with WebCodecs —
+hardware H.264 at native quality (starts at the Quality menu's
+setting, up to 1080p), a real pause that keeps buffering, in-player
+seeks, and no sync keeper, because audio and video share one clock.
+Auto mode tries WebCodecs first and falls back to the MPEG-1 engine
+at the same position if it fails before the first frame; live streams
+stay on MPEG-1 for now. Design notes: `docs/ARCHITECTURE-V2.md`.
+The `/probe/` page now reports real WebCodecs config support — that
+check gates the engine in the car.
+
+**Jellyfin** works through the same player: set `JELLYFIN_URL` and
+`JELLYFIN_API_KEY` (or `JELLYFIN_USER` / `JELLYFIN_PASSWORD`) in the
+server environment, and a Jellyfin chip appears in the client's chip
+row for library browsing. Jellyfin direct-plays or transcodes to
+H.264 MP4 on its side; this server only proxies. Items whose files
+aren't H.264-in-MP4 may not play in the WebCodecs engine yet.
+
 ## Reading the stream logs (CPU or bandwidth?)
 
 Every stream writes structured lines to the server log

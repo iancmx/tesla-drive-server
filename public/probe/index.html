@@ -51,6 +51,11 @@ h1{color:#00d4ff;text-align:center;font-size:1.2rem}
   <span id="codecs" class="mono">...</span>
 </div>
 
+<div id="section-webcodecs" class="block">
+  <b>WebCodecs decode (v2 player gate)</b><br>
+  <div id="webcodecs" style="font-size:.78rem;"><span class="gray">Testing…</span></div>
+</div>
+
 <div id="section-webgl" class="block">
   <b>WebGL</b><br>
   <span id="webgl" class="mono">...</span>
@@ -154,6 +159,68 @@ try {
   document.getElementById('webgl').textContent = 'WebGL Error: ' + e.message;
 }
 
+// ===== WEBCODECS (real config support — the v2 gate) =====
+// Presence of the VideoDecoder class says nothing; what matters is
+// whether this browser will actually configure a decoder for the
+// H.264/AAC profiles YouTube serves. Results land in window.__wc so
+// the report and the beacon can carry them.
+window.__wc = { done: false };
+(function () {
+  var el = document.getElementById('webcodecs');
+  var rows = [];
+  function row(name, val) {
+    rows.push([name, val]);
+    el.innerHTML = rows.map(function (r) {
+      var cls = r[1] === 'YES' ? 'ok' : (r[1] === 'NO' ? 'fail' : 'gray');
+      return '<div class="r"><span class="l">' + r[0] + '</span><span class="' + cls + '">' + r[1] + '</span></div>';
+    }).join('');
+  }
+  function finish() {
+    window.__wc.done = true;
+    window.__wc.rows = rows;
+    setStatus('Diagnostic complete', '#4ade80');
+  }
+  if (typeof VideoDecoder === 'undefined') {
+    row('VideoDecoder class', 'NO');
+    row('WebCodecs player possible', 'NO');
+    finish();
+    return;
+  }
+  row('VideoDecoder class', 'YES');
+  row('Secure context', window.isSecureContext ? 'YES' : 'NO');
+  var videoConfigs = [
+    ['H.264 High 720p (avc1.64001f)', { codec: 'avc1.64001f', codedWidth: 1280, codedHeight: 720 }],
+    ['H.264 High 1080p (avc1.640028)', { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }],
+    ['H.264 Main 480p (avc1.4d401f)', { codec: 'avc1.4d401f', codedWidth: 854, codedHeight: 480 }],
+    ['VP9 720p (vp09.00.10.08)', { codec: 'vp09.00.10.08', codedWidth: 1280, codedHeight: 720 }],
+  ];
+  var checks = videoConfigs.map(function (vc) {
+    return VideoDecoder.isConfigSupported(vc[1]).then(function (r) {
+      row(vc[0], r && r.supported ? 'YES' : 'NO');
+      return r && r.supported;
+    }).catch(function () { row(vc[0], 'NO'); return false; });
+  });
+  if (typeof AudioDecoder !== 'undefined') {
+    checks.push(AudioDecoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2 })
+      .then(function (r) { row('AAC-LC 44.1kHz stereo (mp4a.40.2)', r && r.supported ? 'YES' : 'NO'); return r && r.supported; })
+      .catch(function () { row('AAC-LC 44.1kHz stereo (mp4a.40.2)', 'NO'); return false; }));
+  } else {
+    row('AudioDecoder class', 'NO');
+    checks.push(Promise.resolve(false));
+  }
+  if (typeof MediaSource !== 'undefined') {
+    row('MediaSource (MSE fallback)', 'YES');
+    row('MSE avc1+mp4a', MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"') ? 'YES' : 'NO');
+  } else {
+    row('MediaSource (MSE fallback)', 'NO');
+  }
+  Promise.all(checks).then(function (res) {
+    var anyVideo = res.slice(0, 3).some(Boolean);
+    row('WebCodecs player possible', anyVideo ? 'YES' : 'NO');
+    finish();
+  });
+})();
+
 setStatus('Diagnostic complete', '#4ade80');
 
 // ===== MIC TEST =====
@@ -205,6 +272,9 @@ document.getElementById('btnReport').onclick = function () {
     'requestVideoFrameCallback: ' + (typeof HTMLVideoElement !== 'undefined' && typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function'),
     'VideoDecoder: ' + (typeof VideoDecoder !== 'undefined'),
     'ImageBitmap: ' + (typeof createImageBitmap !== 'undefined'),
+    '',
+    '=== WebCodecs config support (v2 gate) ===',
+    ...((window.__wc && window.__wc.rows) || []).map(function (r) { return '  ' + r[0] + ': ' + r[1]; }),
   ].join('\n');
   this.textContent = 'REPORT READY';
 };
@@ -214,17 +284,19 @@ if (isTesla && navigator.sendBeacon) {
   setTimeout(function () {
     try {
       var data = JSON.stringify({
+        kind: 'probe',
         ua: uaStr, isTesla: true,
         chromeVer: chromeVer,
         cores: navigator.hardwareConcurrency,
         ram: navigator.deviceMemory,
         screen: screen.width + 'x' + screen.height,
+        webcodecs: (window.__wc && window.__wc.rows) || 'pending',
         ts: new Date().toISOString()
       });
       var _k = ''; try { _k = localStorage.getItem('teslaAccessKey') || ''; } catch (e) {}
       navigator.sendBeacon('/api/probe-report' + (_k ? '?token=' + encodeURIComponent(_k) : ''), data);
     } catch (e) {}
-  }, 3000);
+  }, 6000);
 }
 </script>
 </body>

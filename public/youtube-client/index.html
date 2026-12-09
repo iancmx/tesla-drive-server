@@ -172,6 +172,11 @@ main{padding:14px 18px 30px}
         <option value="combined">Sync audio</option>
         <option value="separate" selected>Compat audio</option>
       </select>
+      <select id="engine" aria-label="Player engine">
+        <option value="auto" selected>Engine: Auto</option>
+        <option value="webcodecs">Engine: WebCodecs</option>
+        <option value="mpeg1">Engine: MPEG-1</option>
+      </select>
       <select id="qualityWatch" aria-label="Quality">
         <option value="360">360p</option>
         <option value="480" selected>480p</option>
@@ -198,6 +203,8 @@ main{padding:14px 18px 30px}
 <audio id="na" style="display:none"></audio>
 
 <script src="jsmpeg.min.js"></script>
+<script src="mp4box.all.min.js"></script>
+<script src="webcodecs-player.js"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -474,6 +481,11 @@ main{padding:14px 18px 30px}
   // ---- virtual timeline / restart seeking ----
   function currentPosition() {
     if (!cur) return 0;
+    if (wcActive && wcPlayer) {
+      var wp = wcPlayer.position();
+      if (durationSec != null) wp = Math.min(wp, durationSec);
+      return Math.max(0, wp);
+    }
     var pos = baseTimeSec;
     // Prefer the media actually decoded: the wall clock keeps running
     // through decoder freezes and keeper holds, which used to make
@@ -502,13 +514,18 @@ main{padding:14px 18px 30px}
     }
     var pb = $('npPause');
     if (pb) {
-      pb.textContent = softPaused ? '\u25B6 Resume' : '\u275A\u275A Pause';
-      pb.disabled = !softPaused && !(cur && player && !isLiveStream && !seekInFlight &&
+      var wcPausedNow = !!(wcActive && wcPlayer && wcPlayer.paused);
+      pb.textContent = (softPaused || wcPausedNow) ? '\u25B6 Resume' : '\u275A\u275A Pause';
+      pb.disabled = !(wcActive && wcPlayer && !isLiveStream) && !softPaused && !(cur && player && !isLiveStream && !seekInFlight &&
         $('audioMode').value === 'separate' && player.source && player.source.pauseFeed);
     }
     var bf = $('bufFill'), bp = $('bufPlay');
     if (bf && bp) {
       var rng = (!isLiveStream && durationSec && player && player.source && player.source.getState) ? player.source.getState() : null;
+      if (!rng && wcActive && wcPlayer && !isLiveStream && durationSec) {
+        var wpos = currentPosition();
+        rng = { startSec: wpos - baseTimeSec, endSec: (wpos + wcPlayer.bufferedAhead()) - baseTimeSec };
+      }
       if (rng && durationSec > 0) {
         var bs = Math.max(0, Math.min(100, (baseTimeSec + rng.startSec) / durationSec * 100));
         var be = Math.max(0, Math.min(100, (baseTimeSec + rng.endSec) / durationSec * 100));
@@ -522,6 +539,14 @@ main{padding:14px 18px 30px}
   function seekTo(target) {
     if (!seekEnabled()) return;
     var t = Math.max(0, Math.min(Number(target) || 0, Math.max(0, durationSec - 0.3)));
+    if (wcActive && wcPlayer) {
+      // The WebCodecs engine seeks in-player (index jump when the
+      // stream carries one, decode-drop otherwise) — no restart.
+      wcPlayer.seekTo(t);
+      $('npState').textContent = 'Seeking to ' + fmtDur(t) + '…';
+      updateSeekUI();
+      return;
+    }
     if (softPaused) {
       // Seeking out of a soft pause settles into the stopped state at
       // the target (Resume restarts there) rather than juggling a
@@ -1301,6 +1326,7 @@ main{padding:14px 18px 30px}
   }
 
   function teardownStreams() {
+    teardownWC();
     try { na.playbackRate = 1; } catch (e) {}
     try { na.muted = false; } catch (e) {}
     syncHold = null;
@@ -1360,6 +1386,11 @@ main{padding:14px 18px 30px}
         updateSeekUI();
       }).catch(function () {});
     }
+
+    // v2 engine branch: WebCodecs pass-through when the engine
+    // setting (or Auto detection) calls for it. Everything below is
+    // the legacy MPEG-1 pipe setup.
+    if (wcWanted(it)) { startWCPlayback(it, token); return; }
 
     // Combined mode: audio is muxed into the video stream and decoded by
     // JSMpeg from the same timestamps — no second pipe, nothing to drift.
@@ -1469,6 +1500,116 @@ main{padding:14px 18px 30px}
     }, 10000);
   }
 
+  // ---- v2 WebCodecs engine (pass-through; docs/ARCHITECTURE-V2.md) --
+  var wcPlayer = null, wcActive = false, wcInfo = null, wcUiTimer = null;
+  var wcFirstFrame = false, wcBannedId = null, wcFpsCount = 0, wcFpsAt = 0;
+
+  function wcWanted(it) {
+    if (!it) return false;
+    var eng = $('engine').value;
+    if (eng === 'mpeg1') return false;
+    if (wcBannedId && it.id === wcBannedId) return false;
+    if (it.provider === 'jellyfin') return true; // the only engine that can play it
+    if (isLiveStream) return false;              // v2 declines live for now; legacy handles it
+    if (eng === 'webcodecs') return true;
+    // Auto: WebCodecs when the browser exposes it in a secure context;
+    // the player itself verifies the actual codecs before committing,
+    // and any failure before the first frame falls back to MPEG-1.
+    return typeof VideoDecoder !== 'undefined' && !!window.isSecureContext && typeof window.WCPlayer !== 'undefined';
+  }
+
+  function startWCPlayback(it, token) {
+    wcActive = true; wcFirstFrame = false;
+    $('npState').textContent = 'Starting (WebCodecs)…';
+    setBufferingUI(true, 'Buffering…');
+    $('audioMode').disabled = true;
+    $('btnSync').disabled = true;
+    var url = it.provider === 'jellyfin'
+      ? '/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id)
+      : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('quality').value);
+    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (info) {
+      if (token !== playSeq) return;
+      if (!info || !info.ok) {
+        var err = new Error((info && (info.detail || info.error)) || 'stream-info failed');
+        err.code = info && info.error;
+        throw err;
+      }
+      if (typeof info.duration === 'number' && info.duration > 0) durationSec = info.duration;
+      wcInfo = info;
+      // The canvas takes the stream's real dimensions on this engine.
+      var vt = (info.tracks || []).filter(function (t) { return t.kind === 'video' || t.kind === 'av'; })[0];
+      if (vt && vt.width && vt.height && (nc.width !== vt.width || nc.height !== vt.height)) {
+        nc.width = vt.width; nc.height = vt.height;
+      }
+      var p = new WCPlayer(nc, {
+        onFirstFrame: function () {
+          if (token !== playSeq) return;
+          wcFirstFrame = true;
+          seekInFlight = false;
+          setBufferingUI(false);
+          $('npState').textContent = 'Playing';
+          updateSeekUI();
+        },
+        onBuffering: function (b) {
+          if (token !== playSeq) return;
+          setBufferingUI(b, 'Buffering…');
+          if (b) $('npState').textContent = 'Buffering…';
+          else if (wcFirstFrame) $('npState').textContent = 'Playing';
+        },
+        onEnded: function () {
+          if (token !== playSeq) return;
+          setBufferingUI(false);
+          $('npState').textContent = 'Ended';
+          updateSeekUI();
+        },
+        onError: function (e) {
+          if (token !== playSeq) return;
+          if (!wcFirstFrame) { wcFallback(it, token, e); return; }
+          setBufferingUI(false);
+          $('npState').textContent = 'Playback error — ' + String(e && e.message || e).slice(0, 80);
+        },
+      });
+      wcPlayer = p;
+      p.setVolume($('vol').value / 100);
+      p.load(info, baseTimeSec);
+      wcFpsCount = p.stats().framesRendered; wcFpsAt = performance.now();
+      wcUiTimer = setInterval(function () {
+        if (token !== playSeq || !wcPlayer) return;
+        var now = performance.now();
+        if (now - wcFpsAt >= 1000) {
+          var s = wcPlayer.stats();
+          $('npFps').textContent = Math.round((s.framesRendered - wcFpsCount) * 1000 / (now - wcFpsAt)) + ' FPS';
+          wcFpsCount = s.framesRendered; wcFpsAt = now;
+        }
+      }, 500);
+    }).catch(function (e) {
+      if (token !== playSeq) return;
+      wcFallback(it, token, e);
+    });
+  }
+
+  function wcFallback(it, token, e) {
+    // The WebCodecs path failed before its first frame: for YouTube,
+    // drop to the MPEG-1 engine at the same position and don't try
+    // WebCodecs again for this video. Jellyfin has no legacy path.
+    beaconDiag('wc-fallback', { err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube' });
+    var pos = baseTimeSec;
+    teardownWC();
+    if (it.provider === 'jellyfin') {
+      $('npState').textContent = 'This file can\'t play in the WebCodecs engine yet.';
+      return;
+    }
+    wcBannedId = it.id;
+    startPlayback(it, pos);
+  }
+
+  function teardownWC() {
+    if (wcUiTimer) { clearInterval(wcUiTimer); wcUiTimer = null; }
+    if (wcPlayer) { try { wcPlayer.destroy(); } catch (e) {} wcPlayer = null; }
+    wcActive = false; wcInfo = null; wcFirstFrame = false;
+    $('audioMode').disabled = false;
+  }
+
   function play(it) { startPlayback(it, 0); }
 
   function stopPlayback() {
@@ -1536,7 +1677,17 @@ main{padding:14px 18px 30px}
     $('npState').textContent = 'Playing';
     updateSeekUI();
   }
-  function togglePause() { if (softPaused) softResume(); else softPause(); }
+  function togglePause() {
+    if (wcActive && wcPlayer) {
+      // A real pause: the fetch keeps buffering into the sample
+      // queues, resume is instant, nothing restarts.
+      if (wcPlayer.paused) { wcPlayer.play(); $('npState').textContent = 'Playing'; }
+      else { wcPlayer.pause(); $('npState').textContent = 'Paused'; }
+      updateSeekUI();
+      return;
+    }
+    if (softPaused) softResume(); else softPause();
+  }
 
   $('npPause').onclick = togglePause;
   $('npStop').onclick = stopPlayback;
@@ -1561,6 +1712,7 @@ main{padding:14px 18px 30px}
   $('vol').oninput = function () {
     na.volume = this.value / 100;
     if (player && $('audioMode').value === 'combined') { try { player.volume = this.value / 100; } catch (e) {} }
+    if (wcActive && wcPlayer) wcPlayer.setVolume(this.value / 100);
   };
   $('audioMode').onchange = function () { if (cur) startPlayback(cur, currentPosition()); };
   // Tap on the picture also unlocks WebAudio in combined mode.
@@ -1588,6 +1740,80 @@ main{padding:14px 18px 30px}
   }
   $('quality').onchange = function () { syncQuality($('quality'), $('qualityWatch')); };
   $('qualityWatch').onchange = function () { syncQuality($('qualityWatch'), $('quality')); };
+
+  // Engine select: persisted, and switching mid-video restarts the
+  // current item on the chosen engine at the same position.
+  try {
+    var savedEngine = localStorage.getItem('teslaEngine');
+    if (savedEngine && $('engine').querySelector('option[value="' + savedEngine + '"]')) $('engine').value = savedEngine;
+  } catch (e) {}
+  $('engine').onchange = function () {
+    try { localStorage.setItem('teslaEngine', this.value); } catch (e) {}
+    wcBannedId = null;
+    if (cur) startPlayback(cur, currentPosition());
+  };
+
+  // ---- Jellyfin (v2 provider) --------------------------------------
+  function jfCard(title, meta, onclick) {
+    var d = document.createElement('div');
+    d.className = 'card';
+    var m = document.createElement('div'); m.className = 'cardmeta';
+    var tx = document.createElement('div'); tx.className = 'cardtext';
+    var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = title;
+    tx.appendChild(tt);
+    if (meta) {
+      var s = document.createElement('div'); s.className = 'cardsub'; s.textContent = meta;
+      tx.appendChild(s);
+    }
+    m.appendChild(tx);
+    d.appendChild(m);
+    d.onclick = onclick;
+    return d;
+  }
+  function openJellyfin() {
+    var grid = $('grid');
+    setActiveChip('Jellyfin');
+    setStatus('Jellyfin…');
+    grid.innerHTML = '';
+    fetch(withKey('/api/v2/providers')).then(function (r) { return r.json(); }).then(function (p) {
+      if (!p || !p.ok || !p.providers.jellyfin.ready) {
+        setStatus('Jellyfin is not configured on the server (set JELLYFIN_URL + JELLYFIN_API_KEY).');
+        return;
+      }
+      return fetch(withKey('/api/v2/jellyfin/libraries')).then(function (r) { return r.json(); }).then(function (d) {
+        if (!d || !d.ok) { setStatus('Could not load Jellyfin libraries.'); return; }
+        setStatus('Jellyfin — pick a library');
+        d.libraries.forEach(function (lib) {
+          grid.appendChild(jfCard(lib.name, lib.type, function () { openJellyfinLibrary(lib); }));
+        });
+      });
+    }).catch(function () { setStatus('Jellyfin unreachable.'); });
+  }
+  function openJellyfinLibrary(lib) {
+    var grid = $('grid');
+    setStatus('Jellyfin — ' + lib.name + '…');
+    grid.innerHTML = '';
+    fetch(withKey('/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id))).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) { setStatus('Could not load items.'); return; }
+      setStatus('Jellyfin — ' + lib.name);
+      grid.appendChild(jfCard('← Libraries', '', openJellyfin));
+      d.items.forEach(function (it) {
+        var meta = [it.series ? it.series + (it.season != null ? ' S' + it.season : '') + (it.episode != null ? ' E' + it.episode : '') : null,
+          it.year, it.duration ? fmtDur(it.duration) : null].filter(Boolean).join(' · ');
+        grid.appendChild(jfCard(it.title, meta, function () {
+          play({ provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined });
+        }));
+      });
+      if (!d.items.length) setStatus('Nothing playable in ' + lib.name + ' yet.');
+    }).catch(function () { setStatus('Jellyfin unreachable.'); });
+  }
+  (function addJellyfinChip() {
+    var b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = 'Jellyfin';
+    b.onclick = openJellyfin;
+    $('chips').appendChild(b);
+  })();
 
   $('btnSearch').onclick = function () { setActiveChip(''); doSearch($('q').value, 'Search'); };
   $('q').onkeydown = function (e) { if (e.key === 'Enter') $('btnSearch').click(); };

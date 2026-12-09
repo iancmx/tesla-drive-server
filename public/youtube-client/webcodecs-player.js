@@ -1,0 +1,581 @@
+/*
+ * WCPlayer — pass-through WebCodecs player (v2 engine).
+ *
+ * Plays the source's own H.264/AAC fragmented MP4: a thin proxy on
+ * the server relays the bytes, this file demuxes them with mp4box.js
+ * (BSD-3-Clause, vendored beside this file) and decodes with
+ * WebCodecs, rendering video to <canvas> and audio through WebAudio.
+ * Nothing is transcoded and no <video> element is used, so nothing
+ * here is affected by the car's out-of-Park video pause.
+ *
+ * Clean-room implementation written for this project.
+ *
+ * API:
+ *   var p = new WCPlayer(canvas, hooks);
+ *   hooks: { onFirstFrame(), onEnded(), onError(err), onBuffering(bool) }
+ *   p.load(streamInfo, startSec)  — streamInfo as /api/v2 returns it
+ *   p.play() / p.pause() / p.seekTo(sec) / p.destroy()
+ *   p.position() / p.bufferedAhead() / p.setVolume(0..1) / p.stats()
+ *   p.paused (bool)
+ */
+(function () {
+  'use strict';
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  var FREQ_INDEX = { 96000: 0, 88200: 1, 64000: 2, 48000: 3, 44100: 4, 32000: 5, 24000: 6, 22050: 7, 16000: 8, 12000: 9, 11025: 10, 8000: 11, 7350: 12 };
+
+  // AudioSpecificConfig (the WebCodecs description for AAC) built
+  // from the codec parameters: objectType(5) | freqIndex(4) | chans(4).
+  function buildASC(objectType, sampleRate, channels) {
+    var fi = FREQ_INDEX[sampleRate];
+    if (fi == null) fi = 4;
+    var v = (objectType << 11) | (fi << 7) | ((channels || 2) << 3);
+    return new Uint8Array([(v >> 8) & 0xff, v & 0xff]);
+  }
+
+  // Serialize an mp4box box (avcC/hvcC) to its payload bytes.
+  function boxPayload(box) {
+    var DS = window.MP4Box && window.MP4Box.DataStream;
+    if (!box || !DS) return null;
+    var ds = new DS(undefined, 0, DS.BIG_ENDIAN);
+    box.write(ds);
+    return new Uint8Array(ds.buffer, 8); // skip size+type header
+  }
+
+  // ------------------------------------------------------------------
+  // TrackFeed: one fMP4 URL -> demuxed samples for its track(s).
+  // Emits chunk init objects: { type, timestamp(us), duration(us), data }
+  // ------------------------------------------------------------------
+  function TrackFeed(url, hooks) {
+    this.url = url;
+    this.hooks = hooks; // { onTrackReady(kind, cfg), onChunk(kind, chunk), onEnded(), onError(e), queueAheadSec() }
+    this.aborted = false;
+    this.file = null;
+    this.offset = 0;
+    this.initBytes = [];       // appended chunks until first samples (init segment cache, for seeks)
+    this.initDone = false;
+    this.baseCts = {};         // per kind: first sample cts (timeline zero)
+    this.ended = false;
+    this._abort = null;
+    this._wireFile();
+  }
+
+  TrackFeed.prototype._wireFile = function () {
+    var self = this;
+    var file = window.MP4Box.createFile();
+    this.file = file;
+    file.onError = function (e) { self.hooks.onError(new Error('demux: ' + e)); };
+    file.onReady = function (info) {
+      var tracks = (info.videoTracks || []).map(function (t) { return [t, 'video']; })
+        .concat((info.audioTracks || []).map(function (t) { return [t, 'audio']; }));
+      tracks.forEach(function (pair) {
+        var t = pair[0], kind = pair[1];
+        var cfg = { codec: t.codec, timescale: t.timescale, trackId: t.id };
+        if (kind === 'video') {
+          cfg.width = t.video.width; cfg.height = t.video.height;
+          try {
+            var trak = file.getTrackById(t.id);
+            var entry = trak.mdia.minf.stbl.stsd.entries[0];
+            cfg.description = boxPayload(entry.avcC || entry.hvcC);
+          } catch (e) { cfg.description = null; }
+        } else {
+          cfg.sampleRate = t.audio.sample_rate; cfg.channels = t.audio.channel_count;
+          var ot = parseInt(String(t.codec).split('.')[2], 10);
+          cfg.description = buildASC(isNaN(ot) ? 2 : ot, cfg.sampleRate, cfg.channels);
+        }
+        file.setExtractionOptions(t.id, kind, { nbSamples: 24 });
+        self.hooks.onTrackReady(kind, cfg);
+      });
+      file.start();
+    };
+    file.onSamples = function (id, kind, samples) {
+      for (var i = 0; i < samples.length; i++) {
+        var s = samples[i];
+        if (self.baseCts[kind] == null) self.baseCts[kind] = s.cts;
+        self.initDone = true;
+        self.hooks.onChunk(kind, {
+          type: kind === 'video' ? (s.is_sync ? 'key' : 'delta') : 'key',
+          timestamp: Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale),
+          duration: Math.round(s.duration * 1e6 / s.timescale),
+          data: s.data,
+        });
+      }
+      if (samples.length) file.releaseUsedSamples(id, samples[samples.length - 1].number);
+    };
+  };
+
+  TrackFeed.prototype.start = function () { this._pump(0, null); };
+
+  TrackFeed.prototype._pump = async function (fromOffset, rangeHeader) {
+    var self = this;
+    var ac = new AbortController();
+    this._abort = ac;
+    try {
+      var headers = {};
+      if (rangeHeader) headers.Range = rangeHeader;
+      var res = await fetch(this.url, { headers: headers, signal: ac.signal, credentials: 'same-origin' });
+      if (!res.ok && res.status !== 206) throw new Error('media fetch HTTP ' + res.status);
+      var reader = res.body.getReader();
+      this.offset = fromOffset;
+      for (;;) {
+        // Backpressure: stop pulling bytes when the player already
+        // holds plenty of undecoded media for this file's track(s).
+        while (!self.aborted && self.hooks.queueAheadSec() > 45) await sleep(150);
+        if (self.aborted) return;
+        var r = await reader.read();
+        if (r.done) break;
+        var chunk = r.value;
+        var ab = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+        ab.fileStart = this.offset;
+        this.offset += chunk.byteLength;
+        if (!this.initDone) this.initBytes.push({ ab: ab, fileStart: ab.fileStart });
+        this.file.appendBuffer(ab);
+      }
+      try { this.file.flush(); } catch (e) {}
+      this.ended = true;
+      this.hooks.onEnded();
+    } catch (e) {
+      if (this.aborted || (e && e.name === 'AbortError')) return;
+      this.hooks.onError(e);
+    }
+  };
+
+  // Seek via the parsed index: returns the keyframe time the feed
+  // restarts from, or null when the index can't answer (caller falls
+  // back to a from-zero restart with decode-drop).
+  TrackFeed.prototype.seekTo = function (sec) {
+    var res = null;
+    try { res = this.file && this.file.seek(sec, true); } catch (e) { res = null; }
+    if (!res || typeof res.offset !== 'number') return null;
+    if (this._abort) try { this._abort.abort(); } catch (e) {}
+    this.ended = false;
+    this._wireFile();
+    // Replay the cached init segment so the fresh parser has its
+    // moov/sidx, then continue from the segment offset.
+    for (var i = 0; i < this.initBytes.length; i++) {
+      this.file.appendBuffer(this.initBytes[i].ab);
+    }
+    this._pump(res.offset, 'bytes=' + res.offset + '-');
+    return res.time;
+  };
+
+  TrackFeed.prototype.destroy = function () {
+    this.aborted = true;
+    if (this._abort) try { this._abort.abort(); } catch (e) {}
+  };
+
+  // ------------------------------------------------------------------
+  // WCPlayer
+  // ------------------------------------------------------------------
+  function WCPlayer(canvas, hooks) {
+    this.canvas = canvas;
+    this.ctx2d = canvas.getContext('2d');
+    this.hooks = hooks || {};
+    this.destroyed = false;
+    this.paused = true;
+    this.info = null;
+    this.duration = null;
+    this.feeds = [];
+    this.vdec = null; this.adec = null;
+    this.vcfg = null; this.acfg = null;
+    this.vQueue = []; this.aQueue = [];       // EncodedChunk init objects awaiting decode
+    this.vFeedIdx = 0; this.aFeedIdx = 0;     // decode cursors into the queues
+    this.frames = [];                          // decoded VideoFrames awaiting their timestamp
+    this.audioCtx = null; this.gain = null;
+    this.sources = [];                         // scheduled BufferSources (for teardown)
+    this.audioOut = [];                        // decoded AudioData awaiting scheduling
+    this.clockBaseCtx = 0; this.clockBaseMedia = 0; this.pausedPos = 0;
+    this.started = false;                      // clock running (first frame drawn)
+    this.dropUntilUs = 0;
+    this.endedFired = false;
+    this.framesRendered = 0;
+    this.buffering = false;
+    this._raf = 0;
+    this._lastConfigGen = 0;
+  }
+
+  WCPlayer.supported = function () {
+    if (typeof VideoDecoder === 'undefined' || !window.isSecureContext) return Promise.resolve(false);
+    return VideoDecoder.isConfigSupported({ codec: 'avc1.64001f', codedWidth: 1280, codedHeight: 720 })
+      .then(function (r) { return !!(r && r.supported); })
+      .catch(function () { return false; });
+  };
+
+  WCPlayer.prototype.load = function (info, startSec) {
+    var self = this;
+    this.info = info;
+    this.duration = (typeof info.duration === 'number' && info.duration > 0) ? info.duration : null;
+    this.pausedPos = Math.max(0, startSec || 0);
+    this.dropUntilUs = this.pausedPos * 1e6;
+    try {
+      this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      this.gain = this.audioCtx.createGain();
+      this.gain.connect(this.audioCtx.destination);
+    } catch (e) { /* clock falls back to performance.now */ }
+    var tracks = info.tracks || [];
+    var byKind = {};
+    tracks.forEach(function (t) { byKind[t.kind] = t; });
+    var feedHooks = {
+      onTrackReady: function (kind, cfg) { self._onTrackReady(kind, cfg); },
+      onChunk: function (kind, chunk) { self._onChunk(kind, chunk); },
+      onEnded: function () { self._onFeedEnded(); },
+      onError: function (e) { self._fatal(e); },
+      queueAheadSec: function () { return self._queueAheadSec(); },
+    };
+    if (byKind.av) {
+      this.feeds.push(new TrackFeed(this._abs(byKind.av.url), feedHooks));
+    } else {
+      if (byKind.video) this.feeds.push(new TrackFeed(this._abs(byKind.video.url), feedHooks));
+      if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
+    }
+    this.feeds.forEach(function (f) { f.start(); });
+    this._raf = requestAnimationFrame(this._render.bind(this));
+    // The user tapped play to get here: start as soon as media flows.
+    this.play();
+  };
+
+  WCPlayer.prototype._abs = function (u) {
+    return new URL(u, window.location.href).href;
+  };
+
+  WCPlayer.prototype._onTrackReady = function (kind, cfg) {
+    var self = this;
+    if (this.destroyed) return;
+    if (kind === 'video') {
+      this.vcfg = cfg;
+      var config = { codec: cfg.codec, codedWidth: cfg.width, codedHeight: cfg.height, hardwareAcceleration: 'no-preference', optimizeForLatency: false };
+      if (cfg.description) config.description = cfg.description;
+      VideoDecoder.isConfigSupported(config).then(function (r) {
+        if (self.destroyed) return;
+        if (!r || !r.supported) return self._fatal(Object.assign(new Error('WebCodecs cannot decode ' + cfg.codec), { code: 'codec-unsupported' }));
+        self._closeDecoder('v');
+        self.vdec = new VideoDecoder({
+          output: function (frame) { self._onVideoFrame(frame); },
+          error: function (e) { self._fatal(e); },
+        });
+        self.vdec.configure(config);
+        self._pumpDecoders();
+      }).catch(function (e) { self._fatal(e); });
+    } else {
+      this.acfg = cfg;
+      if (typeof AudioDecoder === 'undefined') return;
+      var aconfig = { codec: cfg.codec, sampleRate: cfg.sampleRate, numberOfChannels: cfg.channels };
+      if (cfg.description) aconfig.description = cfg.description;
+      AudioDecoder.isConfigSupported(aconfig).then(function (r) {
+        if (self.destroyed || !r || !r.supported) return;
+        self._closeDecoder('a');
+        self.adec = new AudioDecoder({
+          output: function (data) { self._onAudioData(data); },
+          error: function () { /* audio loss is survivable: video clock takes over */ self.adec = null; },
+        });
+        self.adec.configure(aconfig);
+        self._pumpDecoders();
+      }).catch(function () {});
+    }
+  };
+
+  WCPlayer.prototype._onChunk = function (kind, chunk) {
+    if (this.destroyed) return;
+    if (kind === 'video') this.vQueue.push(chunk); else this.aQueue.push(chunk);
+    this._pumpDecoders();
+  };
+
+  WCPlayer.prototype._queueAheadSec = function () {
+    var pos = this.position();
+    var ahead = 0;
+    if (this.vQueue.length) {
+      var last = this.vQueue[this.vQueue.length - 1];
+      ahead = Math.max(ahead, last.timestamp / 1e6 - pos);
+    }
+    if (this.aQueue.length) {
+      var la = this.aQueue[this.aQueue.length - 1];
+      ahead = Math.max(ahead, la.timestamp / 1e6 - pos);
+    }
+    return ahead;
+  };
+
+  WCPlayer.prototype._pumpDecoders = function () {
+    if (this.destroyed) return;
+    // Video: keep the decoder fed while it has room.
+    while (this.vdec && this.vdec.state === 'configured' && this.vdec.decodeQueueSize < 8 && this.vFeedIdx < this.vQueue.length) {
+      var c = this.vQueue[this.vFeedIdx++];
+      try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }
+    }
+    // Audio: decode at most ~2.5s ahead of the playhead — decoded
+    // AudioData waiting around is memory, and pause/seek rewinds the
+    // cursor rather than trying to un-schedule sources.
+    var posUs = this.position() * 1e6;
+    while (this.adec && this.adec.state === 'configured' && this.adec.decodeQueueSize < 16 && this.aFeedIdx < this.aQueue.length) {
+      var ac = this.aQueue[this.aFeedIdx];
+      if (this.started && ac.timestamp > posUs + 2.5e6) break;
+      this.aFeedIdx++;
+      try { this.adec.decode(new EncodedAudioChunk(ac)); } catch (e) { this.adec = null; break; }
+    }
+    // Trim consumed chunks well behind the playhead.
+    var cutUs = posUs - 10e6;
+    while (this.vFeedIdx > 40 && this.vQueue[20] && this.vQueue[20].timestamp < cutUs) { this.vQueue.splice(0, 20); this.vFeedIdx -= 20; }
+    while (this.aFeedIdx > 40 && this.aQueue[20] && this.aQueue[20].timestamp < cutUs) { this.aQueue.splice(0, 20); this.aFeedIdx -= 20; }
+  };
+
+  WCPlayer.prototype._onVideoFrame = function (frame) {
+    if (this.destroyed) { try { frame.close(); } catch (e) {} return; }
+    if (frame.timestamp < this.dropUntilUs - 20000) { try { frame.close(); } catch (e) {} return; }
+    this.frames.push(frame);
+    if (this.frames.length > 120) { var old = this.frames.shift(); try { old.close(); } catch (e) {} }
+  };
+
+  WCPlayer.prototype._onAudioData = function (data) {
+    if (this.destroyed) { try { data.close(); } catch (e) {} return; }
+    this.audioOut.push(data);
+    this._scheduleAudio();
+  };
+
+  // Convert decoded AudioData to an AudioBuffer.
+  WCPlayer.prototype._toBuffer = function (data) {
+    var ctx = this.audioCtx;
+    var frames = data.numberOfFrames, chans = data.numberOfChannels;
+    var buf = ctx.createBuffer(chans, frames, data.sampleRate);
+    var fmt = data.format || 'f32-planar';
+    for (var ch = 0; ch < chans; ch++) {
+      var out = buf.getChannelData(ch);
+      if (fmt === 'f32-planar' || fmt === 'f32') {
+        var tmp = new Float32Array(data.allocationSize({ planeIndex: fmt === 'f32' ? 0 : ch }) / 4);
+        data.copyTo(tmp, { planeIndex: fmt === 'f32' ? 0 : ch });
+        if (fmt === 'f32') { for (var i = 0; i < frames; i++) out[i] = tmp[i * chans + ch]; }
+        else out.set(tmp.subarray(0, frames));
+      } else { // s16 variants
+        var tmp16 = new Int16Array(data.allocationSize({ planeIndex: fmt === 's16' ? 0 : ch }) / 2);
+        data.copyTo(tmp16, { planeIndex: fmt === 's16' ? 0 : ch });
+        if (fmt === 's16') { for (var j = 0; j < frames; j++) out[j] = tmp16[j * chans + ch] / 32768; }
+        else { for (var k = 0; k < frames; k++) out[k] = tmp16[k] / 32768; }
+      }
+    }
+    return buf;
+  };
+
+  WCPlayer.prototype._scheduleAudio = function () {
+    if (!this.audioCtx || !this.started || this.paused) return;
+    var self = this;
+    while (this.audioOut.length) {
+      var data = this.audioOut[0];
+      var tsSec = data.timestamp / 1e6;
+      var when = this.clockBaseCtx + (tsSec - this.clockBaseMedia);
+      if (when < this.audioCtx.currentTime - 0.3) { // hopelessly late: drop
+        this.audioOut.shift(); try { data.close(); } catch (e) {} continue;
+      }
+      if (when > this.audioCtx.currentTime + 0.35) break; // schedule horizon
+      this.audioOut.shift();
+      var buf;
+      try { buf = this._toBuffer(data); } catch (e) { try { data.close(); } catch (e2) {} continue; }
+      try { data.close(); } catch (e) {}
+      var src = this.audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.gain);
+      src.start(Math.max(when, this.audioCtx.currentTime));
+      this.sources.push(src);
+      src.onended = function () {
+        var i = self.sources.indexOf(src);
+        if (i >= 0) self.sources.splice(i, 1);
+      };
+    }
+  };
+
+  WCPlayer.prototype._nowSec = function () {
+    if (this.audioCtx) return this.audioCtx.currentTime;
+    return performance.now() / 1000;
+  };
+
+  WCPlayer.prototype.position = function () {
+    if (!this.started) return this.pausedPos;
+    if (this.paused) return this.pausedPos;
+    var p = this.clockBaseMedia + (this._nowSec() - this.clockBaseCtx);
+    if (this.duration != null) p = Math.min(p, this.duration);
+    return Math.max(0, p);
+  };
+
+  WCPlayer.prototype.bufferedAhead = function () {
+    return Math.max(0, this._queueAheadSec());
+  };
+
+  WCPlayer.prototype.play = function () {
+    if (this.destroyed || !this.paused) return;
+    this.paused = false;
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      try { this.audioCtx.resume(); } catch (e) {}
+    }
+    if (this.started) {
+      // Resume the clock from the frozen position.
+      this.clockBaseMedia = this.pausedPos;
+      this.clockBaseCtx = this._nowSec();
+      this._scheduleAudio();
+    }
+    this._pumpDecoders();
+  };
+
+  WCPlayer.prototype.pause = function () {
+    if (this.destroyed || this.paused) return;
+    this.pausedPos = this.position();
+    this.paused = true;
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      // Suspending the context freezes every scheduled source
+      // mid-flight; resume() picks them up sample-accurately.
+      try { this.audioCtx.suspend(); } catch (e) {}
+    }
+  };
+
+  WCPlayer.prototype.seekTo = function (sec) {
+    if (this.destroyed) return;
+    var self = this;
+    var target = Math.max(0, this.duration != null ? Math.min(sec, this.duration - 0.3) : sec);
+    var wasPaused = this.paused;
+    this.pausedPos = target;
+    this.dropUntilUs = target * 1e6;
+    this.started = false;
+    this.endedFired = false;
+    // Drop decoded output and queued chunks at/before the target;
+    // feeds first try an index seek (byte-offset restart).
+    this.frames.forEach(function (f) { try { f.close(); } catch (e) {} });
+    this.frames = [];
+    this.audioOut.forEach(function (d) { try { d.close(); } catch (e) {} });
+    this.audioOut = [];
+    this.sources.forEach(function (s) { try { s.stop(); } catch (e) {} });
+    this.sources = [];
+    var rapTimes = [];
+    var indexSeekOk = true;
+    this.feeds.forEach(function (f) {
+      var rt = f.seekTo(target);
+      if (rt == null) indexSeekOk = false; else rapTimes.push(rt);
+    });
+    if (!indexSeekOk) {
+      // No usable index: restart the feeds from zero and decode-drop
+      // up to the target (correct, just slower for deep seeks).
+      this.feeds.forEach(function (f) { f.destroy(); });
+      this.feeds = [];
+      var feedHooks = {
+        onTrackReady: function (k, c) { self._onTrackReady(k, c); },
+        onChunk: function (k, c) { self._onChunk(k, c); },
+        onEnded: function () { self._onFeedEnded(); },
+        onError: function (e) { self._fatal(e); },
+        queueAheadSec: function () { return self._queueAheadSec(); },
+      };
+      var tracks = (this.info && this.info.tracks) || [];
+      var byKind = {};
+      tracks.forEach(function (t) { byKind[t.kind] = t; });
+      if (byKind.av) this.feeds.push(new TrackFeed(this._abs(byKind.av.url), feedHooks));
+      else {
+        if (byKind.video) this.feeds.push(new TrackFeed(this._abs(byKind.video.url), feedHooks));
+        if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
+      }
+      this.feeds.forEach(function (f) { f.start(); });
+    }
+    // Rebuild chunk cursors: everything queued from before the seek
+    // belongs to the old timeline position.
+    this.vQueue = []; this.aQueue = []; this.vFeedIdx = 0; this.aFeedIdx = 0;
+    this._closeDecoder('v'); this._closeDecoder('a');
+    // Decoders reconfigure when the (re)parsed tracks report ready.
+    if (!wasPaused) this.paused = false;
+    this._setBuffering(true);
+  };
+
+  WCPlayer.prototype.setVolume = function (v) {
+    if (this.gain) try { this.gain.gain.value = Math.max(0, Math.min(1, v)); } catch (e) {}
+  };
+
+  WCPlayer.prototype.stats = function () {
+    return { framesRendered: this.framesRendered, bufferedAhead: this.bufferedAhead() };
+  };
+
+  WCPlayer.prototype._closeDecoder = function (which) {
+    var d = which === 'v' ? this.vdec : this.adec;
+    if (d) { try { d.close(); } catch (e) {} }
+    if (which === 'v') this.vdec = null; else this.adec = null;
+  };
+
+  WCPlayer.prototype._onFeedEnded = function () {
+    if (this.destroyed) return;
+    this._maybeEnded();
+  };
+
+  WCPlayer.prototype._maybeEnded = function () {
+    if (this.endedFired || this.destroyed) return;
+    var feedsDone = this.feeds.every(function (f) { return f.ended; });
+    if (!feedsDone || !this.started) return;
+    if (this.vFeedIdx < this.vQueue.length || this.frames.length) return;
+    if (this.duration != null && this.position() < this.duration - 1.5) return;
+    this.endedFired = true;
+    this.paused = true;
+    this.pausedPos = this.position();
+    if (this.hooks.onEnded) this.hooks.onEnded();
+  };
+
+  WCPlayer.prototype._setBuffering = function (b) {
+    if (this.buffering === b) return;
+    this.buffering = b;
+    if (this.hooks.onBuffering) this.hooks.onBuffering(b);
+  };
+
+  WCPlayer.prototype._render = function () {
+    if (this.destroyed) return;
+    this._raf = requestAnimationFrame(this._render.bind(this));
+    if (this.paused) return;
+    var pos = this.position();
+    // Start the clock on the first drawable frame.
+    if (!this.started) {
+      if (this.frames.length) {
+        this.started = true;
+        this.clockBaseMedia = this.frames[0].timestamp / 1e6;
+        this.clockBaseCtx = this._nowSec();
+        this.pausedPos = this.clockBaseMedia;
+        if (this.hooks.onFirstFrame) this.hooks.onFirstFrame();
+        this._scheduleAudio();
+      } else {
+        this._setBuffering(true);
+        return;
+      }
+    }
+    // Advance: drop frames that are behind, draw the current one.
+    var drew = false;
+    while (this.frames.length > 1 && this.frames[1].timestamp / 1e6 <= pos + 0.001) {
+      var f0 = this.frames.shift();
+      try { f0.close(); } catch (e) {}
+    }
+    var f = this.frames[0];
+    if (f && f.timestamp / 1e6 <= pos + 0.05) {
+      if (this.canvas.width !== f.displayWidth && f.displayWidth) { /* keep canvas size set by UI */ }
+      try {
+        this.ctx2d.drawImage(f, 0, 0, this.canvas.width, this.canvas.height);
+        this.framesRendered++;
+        drew = true;
+      } catch (e) {}
+    }
+    var starving = !drew && this.frames.length === 0 && !this.feeds.every(function (x) { return x.ended; });
+    this._setBuffering(starving);
+    if (!starving) this._pumpDecoders();
+    this._scheduleAudio();
+    this._maybeEnded();
+  };
+
+  WCPlayer.prototype._fatal = function (e) {
+    if (this.destroyed) return;
+    if (this.hooks.onError) this.hooks.onError(e instanceof Error ? e : new Error(String(e)));
+  };
+
+  WCPlayer.prototype.destroy = function () {
+    this.destroyed = true;
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this.feeds.forEach(function (f) { f.destroy(); });
+    this.feeds = [];
+    this._closeDecoder('v'); this._closeDecoder('a');
+    this.frames.forEach(function (f) { try { f.close(); } catch (e) {} });
+    this.frames = [];
+    this.audioOut.forEach(function (d) { try { d.close(); } catch (e) {} });
+    this.audioOut = [];
+    this.sources.forEach(function (s) { try { s.stop(); } catch (e) {} });
+    this.sources = [];
+    if (this.audioCtx) { try { this.audioCtx.close(); } catch (e) {} this.audioCtx = null; }
+  };
+
+  window.WCPlayer = WCPlayer;
+  window.TrackFeed = TrackFeed; // exposed for the Node demux test
+})();

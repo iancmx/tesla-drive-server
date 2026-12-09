@@ -28,6 +28,7 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 const { WebSocketServer } = require('ws');
+const { registerV2 } = require('./v2');
 const { URL } = require('url');
 const dnsLookup = require('dns').promises.lookup;
 
@@ -741,6 +742,10 @@ app.get('/api/audio', async (req, res) => {
     res.status(502).json({ ok: false, error: e.type || 'resolve-failed', detail: e.stderr || '' });
   }
 });
+
+// ---- v2 pass-through API (WebCodecs path; docs/ARCHITECTURE-V2.md) --
+// Registered after the access gate, so every v2 endpoint inherits it.
+registerV2(app, { ytDlp });
 
 // ==========================================================================
 // WebSocket: MPEG1-TS video (never a <video> element on the client)

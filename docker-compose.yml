@@ -1,5 +1,5 @@
-# Tesla YouTube Drive — one container serving the frontend, the JSON APIs
-# and the MPEG1 WebSocket on a single port (8742).
+# TeslaDrive — one container serving the frontend and the JSON APIs
+# on a single port (8742).
 #
 #   docker compose up -d --build
 #   open http://<your-server>:8742/
@@ -24,9 +24,9 @@ services:
       # the whole site then requires it (open the site once with
       # ?key=<token> in the car browser; it remembers it from then on).
       # TESLA_ACCESS_TOKEN: "change-me-to-a-long-random-string"
-      # Optional: Netscape-format cookies file for yt-dlp, used when
-      # YouTube bot-blocks your IP ("Sign in to confirm you're not a
-      # bot"). Put the file at ./config/cookies.txt on the host (see
+      # Optional: Netscape-format cookies file for yt-dlp, used ONLY
+      # for the personalized feed chips (For You, Subscriptions, ...),
+      # never for playback. Put the file at ./config/cookies.txt on the host (see
       # config/cookies.txt.example). If the file does not exist the
       # server simply runs without cookies.
       YT_DLP_COOKIES: "/config/cookies.txt"

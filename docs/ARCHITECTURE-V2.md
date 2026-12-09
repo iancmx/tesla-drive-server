@@ -1,8 +1,10 @@
 # Architecture v2 — pass-through WebCodecs player
 
-Status: in progress (Dec 2026). Clean-room design; the concepts (client-side
-demux + WebCodecs decode, thin range proxy) are the standard approach used by
-modern web players. No third-party player code is copied; the demuxer is the
+Status: shipped Dec 2026, and since Dec 2026 the ONLY engine — the legacy
+MPEG-1 pipeline (server transcoding, WebSocket delivery, JSMpeg) has been
+removed. Clean-room design; the concepts (client-side demux + WebCodecs
+decode, thin range proxy) are the standard approach used by modern web
+players. No third-party player code is copied; the demuxer is the
 open-source mp4box.js library (BSD-3-Clause).
 
 ## Why
@@ -26,10 +28,9 @@ keeper, and startup calibration. Pass-through removes the whole class.
    the player engine consumes only that. Adding a source (YouTube,
    Jellyfin, a plain file URL, IPTV later) means writing a provider, not
    touching the player.
-4. **Engine ladder.** `webcodecs` first, legacy `mpeg1` (v1 pipeline) as
-   fallback for browsers/streams WebCodecs can't handle. Auto mode falls
-   back once, at the same position, if the WebCodecs engine errors before
-   its first frame.
+4. **One engine.** WebCodecs pass-through is the only playback path. If a
+   browser or a stream can't use it, the client says so plainly (with the
+   reason) instead of silently falling back to something worse.
 
 ## StreamInfo (provider output, player input)
 
@@ -83,14 +84,19 @@ which is what it's for.
   index; the fetch restarts at that byte offset through the proxy's
   Range support, decoders flush and reconfigure. Live streams are not
   seekable.
-- The legacy MPEG-1 path is untouched and remains the fallback engine.
+- Live streams are not supported yet: the engine is built for on-demand
+  files with a parsed index. The client detects live and says so.
 
 ## Phasing
 
 0. Probe: real WebCodecs capability checks (config support, not just
-   API presence) — gates everything, verified in the car.
-1. YouTube pass-through: stream-info + proxy + WebCodecs engine for VOD.
-2. Engine ladder integration in the watch UI (Auto/WebCodecs/MPEG-1),
-   quality menu from the actual format list.
-3. Jellyfin provider (browse + stream-info + playback).
-4. Later: live streams on the WebCodecs engine, device-flow sign-in.
+   API presence) — gates everything. ✅
+1. YouTube pass-through: stream-info + proxy + WebCodecs engine for VOD. ✅
+2. Watch-UI integration, quality menu from the actual format list. ✅
+3. Jellyfin provider (connect in the UI, browse, Continue Watching,
+   playback with progress sync). ✅
+4. YouTube device-flow sign-in (subscriptions / liked / playlists in the
+   car; tokens live in the car browser). ✅
+5. Legacy MPEG-1 engine removed; server no longer transcodes (no ffmpeg,
+   no WebSocket pipeline). ✅
+6. Next: live streams on the WebCodecs engine.

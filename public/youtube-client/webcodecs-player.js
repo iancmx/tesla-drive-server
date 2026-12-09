@@ -43,6 +43,38 @@
     return new Uint8Array(ds.buffer, 8); // skip size+type header
   }
 
+  // Build an AVCDecoderConfigurationRecord from mp4box's parsed avcC box.
+  // This exists because the browser build of mp4box does NOT expose
+  // MP4Box.DataStream on its global (the Node/CommonJS build does), so
+  // boxPayload() returns null in the browser — and a VideoDecoder
+  // configured without this description rejects every AVCC chunk
+  // ("A key frame is required after configure()..."). The record is a
+  // plain concatenation of the parsed fields; verified byte-identical
+  // to the avcC payload in the source file.
+  function buildAvcCDescription(a) {
+    if (!a || !a.SPS || !a.PPS) return null;
+    var parts = [new Uint8Array([
+      a.configurationVersion, a.AVCProfileIndication, a.profile_compatibility,
+      a.AVCLevelIndication, 0xfc | (a.lengthSizeMinusOne & 3), 0xe0 | (a.nb_SPS_nalus & 31),
+    ])];
+    var i, n;
+    for (i = 0; i < a.SPS.length; i++) {
+      n = a.SPS[i];
+      parts.push(new Uint8Array([(n.length >> 8) & 255, n.length & 255]), n.nalu);
+    }
+    parts.push(new Uint8Array([a.nb_PPS_nalus & 255]));
+    for (i = 0; i < a.PPS.length; i++) {
+      n = a.PPS[i];
+      parts.push(new Uint8Array([(n.length >> 8) & 255, n.length & 255]), n.nalu);
+    }
+    if (a.ext && a.ext.length) parts.push(a.ext);
+    var total = 0;
+    for (i = 0; i < parts.length; i++) total += parts[i].length;
+    var out = new Uint8Array(total), off = 0;
+    for (i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
+    return out;
+  }
+
   // ------------------------------------------------------------------
   // TrackFeed: one fMP4 URL -> demuxed samples for its track(s).
   // Emits chunk init objects: { type, timestamp(us), duration(us), data }
@@ -77,7 +109,7 @@
           try {
             var trak = file.getTrackById(t.id);
             var entry = trak.mdia.minf.stbl.stsd.entries[0];
-            cfg.description = boxPayload(entry.avcC || entry.hvcC);
+            cfg.description = entry.avcC ? buildAvcCDescription(entry.avcC) : boxPayload(entry.hvcC);
           } catch (e) { cfg.description = null; }
         } else {
           cfg.sampleRate = t.audio.sample_rate; cfg.channels = t.audio.channel_count;
@@ -297,15 +329,24 @@
 
   WCPlayer.prototype._pumpDecoders = function () {
     if (this.destroyed) return;
-    // Video: keep the decoder fed while it has room.
+    var posUs = this.position() * 1e6;
+    // Video: keep the decoder fed while it has room, but never decode
+    // more than ~4s ahead of the playhead. Decoded frames waiting in
+    // this.frames are the expensive queue (each is a full GPU image);
+    // left ungated the decoder races to the end of the file, the
+    // 120-frame cap discards the oldest frames — the very ones the
+    // renderer is waiting for — and the picture freezes on an early
+    // frame while the clock runs on. (Verified in the browser
+    // self-test: frames rendered froze while position advanced.)
     while (this.vdec && this.vdec.state === 'configured' && this.vdec.decodeQueueSize < 8 && this.vFeedIdx < this.vQueue.length) {
-      var c = this.vQueue[this.vFeedIdx++];
+      var c = this.vQueue[this.vFeedIdx];
+      if (this.started && c.timestamp > posUs + 4e6) break;
+      this.vFeedIdx++;
       try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }
     }
     // Audio: decode at most ~2.5s ahead of the playhead — decoded
     // AudioData waiting around is memory, and pause/seek rewinds the
     // cursor rather than trying to un-schedule sources.
-    var posUs = this.position() * 1e6;
     while (this.adec && this.adec.state === 'configured' && this.adec.decodeQueueSize < 16 && this.aFeedIdx < this.aQueue.length) {
       var ac = this.aQueue[this.aFeedIdx];
       if (this.started && ac.timestamp > posUs + 2.5e6) break;
@@ -542,12 +583,17 @@
     }
     var f = this.frames[0];
     if (f && f.timestamp / 1e6 <= pos + 0.05) {
-      if (this.canvas.width !== f.displayWidth && f.displayWidth) { /* keep canvas size set by UI */ }
-      try {
-        this.ctx2d.drawImage(f, 0, 0, this.canvas.width, this.canvas.height);
-        this.framesRendered++;
-        drew = true;
-      } catch (e) {}
+      // Draw each distinct frame once; the canvas retains the image
+      // between frames, so redrawing on every rAF tick only wastes
+      // GPU and inflates the rendered-frame count.
+      if (f !== this._lastDrawn) {
+        try {
+          this.ctx2d.drawImage(f, 0, 0, this.canvas.width, this.canvas.height);
+          this.framesRendered++;
+          this._lastDrawn = f;
+        } catch (e) {}
+      }
+      drew = true;
     }
     var starving = !drew && this.frames.length === 0 && !this.feeds.every(function (x) { return x.ended; });
     this._setBuffering(starving);

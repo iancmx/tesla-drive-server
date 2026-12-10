@@ -126,6 +126,9 @@ main{padding:14px 18px 30px}
 .authcard .ghostbtn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:52px}
 .devcode{font-size:40px;font-weight:700;letter-spacing:.14em;font-variant-numeric:tabular-nums;line-height:1.1}
 .devurl{font-size:19px;font-weight:600;color:var(--accent-yt)}
+.qrwrap{margin:16px auto 0;text-align:center}
+.qrwrap img{width:180px;height:180px;background:#fff;padding:8px;border-radius:12px}
+.qrwrap p{margin:8px 0 0;font-size:14px;color:var(--sub)}
 .acctav{width:44px;height:44px;border-radius:50%;background:var(--accent-yt);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700;flex:none}
 
 /* ---- Jellyfin ---- */
@@ -1072,6 +1075,20 @@ main{padding:14px 18px 30px}
         '<div class="devurl">' + data.url.replace(/^https?:\/\//, '') + '</div>' +
         '<p>and enter this code:</p><div class="devcode">' + data.code + '</div>' +
         '<p>Waiting for approval… this card updates itself.</p></div>';
+      // QR of the verification URL only (never the code — the user
+      // still types that from the card). Hides itself if the QR
+      // service is unreachable; the text URL and code stay usable.
+      if (/^https?:\/\//.test(data.url || '')) {
+        var qr = document.createElement('div'); qr.className = 'qrwrap';
+        var qimg = document.createElement('img');
+        qimg.alt = 'QR code for the sign-in page';
+        qimg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=8&data=' + encodeURIComponent(data.url);
+        qimg.onerror = function () { qr.style.display = 'none'; };
+        var cap = document.createElement('p');
+        cap.textContent = 'Scan to open on your phone, then enter the code';
+        qr.appendChild(qimg); qr.appendChild(cap);
+        card.querySelector('.grow').appendChild(qr);
+      }
       var c = document.createElement('button');
       c.className = 'ghostbtn'; c.textContent = 'Cancel';
       c.onclick = function () { if (ytPollTimer) clearInterval(ytPollTimer); ytPollTimer = null; ytAuthRender('signed-out'); };

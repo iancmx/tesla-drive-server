@@ -298,7 +298,7 @@ main{padding:14px 18px 30px}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=4"></script>
+<script src="webcodecs-player.js?v=5"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -621,6 +621,23 @@ main{padding:14px 18px 30px}
       wcPlayer.seekTo(t);
       $('npState').textContent = 'Seeking to ' + fmtDur(t) + '…';
       updateSeekUI();
+      // Post-seek diagnostic snapshot, same shape as the load-time
+      // beacons: proves whether playback resumed after a skip.
+      var seekPlayer = wcPlayer;
+      setTimeout(function () {
+        if (!seekPlayer || wcPlayer !== seekPlayer) return;
+        try {
+          beaconDiag('wc-progress', {
+            seek: true, at: 5000, target: Math.round(t),
+            bytes: seekPlayer.feeds.map(function (f) { return f.offset; }),
+            vq: seekPlayer.vQueue.length - seekPlayer.vFeedIdx,
+            frames: seekPlayer.stats().framesRendered, started: seekPlayer.started,
+            pos: +seekPlayer.position().toFixed(1),
+            vIn: seekPlayer._framesIn || 0,
+            chasing: !!seekPlayer._chase,
+          });
+        } catch (e) {}
+      }, 5000);
     }
   }
   function seekBy(delta) { seekTo(currentPosition() + delta); }

@@ -124,6 +124,10 @@
     file.onSamples = function (id, kind, samples) {
       for (var i = 0; i < samples.length; i++) {
         var s = samples[i];
+        // How far the parsed index reaches, in absolute seconds.
+        // The seek chase watches this grow instead of re-seeking.
+        var atSec = s.cts / s.timescale;
+        if (atSec > (self.indexTime || 0)) self.indexTime = atSec;
         if (self.baseCts[kind] == null) self.baseCts[kind] = s.cts;
         self.initDone = true;
         self.hooks.onChunk(kind, {
@@ -141,6 +145,7 @@
 
   TrackFeed.prototype._pump = async function (fromOffset, rangeHeader) {
     var self = this;
+    var gen = this._gen || 0;
     var ac = new AbortController();
     this._abort = ac;
     try {
@@ -153,8 +158,8 @@
       for (;;) {
         // Backpressure: stop pulling bytes when the player already
         // holds plenty of undecoded media for this file's track(s).
-        while (!self.aborted && self.hooks.queueAheadSec() > 45) await sleep(150);
-        if (self.aborted) return;
+        while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec() > 45) await sleep(150);
+        if (self.aborted || gen !== (self._gen || 0)) return;
         var r = await reader.read();
         if (r.done) break;
         var chunk = r.value;
@@ -176,18 +181,31 @@
   // Seek via the parsed index: returns the keyframe time the feed
   // restarts from, or null when the index can't answer (caller falls
   // back to a from-zero restart with decode-drop).
+  //
+  // mp4box's seek is designed for THIS file object: seekTrack resets
+  // each track's nextSample, and seek() adjusts the returned offset
+  // past any data already sitting in the file's stream buffers. The
+  // parser then continues from its retained state when the download
+  // resumes at that offset. Replacing the file (an earlier version
+  // rewired a fresh parser and replayed the init segment) loses all
+  // of that: the new parser's read position sits at the end of the
+  // moov while the resumed download appends at the seek offset, the
+  // gap between them can never be parsed across, and no sample is
+  // ever delivered again — a seek froze playback permanently
+  // (verified live 2026-12-09: 3.6MB appended after a seek, zero
+  // samples out).
+  //
+  // Note the index only covers what has been parsed so far: seeking
+  // past it clamps to the last parsed keyframe and returns THAT
+  // time. The player detects the clamp and re-seeks as the index
+  // grows (see WCPlayer's seek chase).
   TrackFeed.prototype.seekTo = function (sec) {
     var res = null;
     try { res = this.file && this.file.seek(sec, true); } catch (e) { res = null; }
     if (!res || typeof res.offset !== 'number') return null;
+    this._gen = (this._gen || 0) + 1;
     if (this._abort) try { this._abort.abort(); } catch (e) {}
     this.ended = false;
-    this._wireFile();
-    // Replay the cached init segment so the fresh parser has its
-    // moov/sidx, then continue from the segment offset.
-    for (var i = 0; i < this.initBytes.length; i++) {
-      this.file.appendBuffer(this.initBytes[i].ab);
-    }
     this._pump(res.offset, 'bytes=' + res.offset + '-');
     return res.time;
   };
@@ -256,9 +274,15 @@
       queueAheadSec: function () { return self._queueAheadSec(); },
     };
     if (byKind.av) {
-      this.feeds.push(new TrackFeed(this._abs(byKind.av.url), feedHooks));
+      var fav = new TrackFeed(this._abs(byKind.av.url), feedHooks);
+      fav.carriesVideo = true;
+      this.feeds.push(fav);
     } else {
-      if (byKind.video) this.feeds.push(new TrackFeed(this._abs(byKind.video.url), feedHooks));
+      if (byKind.video) {
+        var fv = new TrackFeed(this._abs(byKind.video.url), feedHooks);
+        fv.carriesVideo = true;
+        this.feeds.push(fv);
+      }
       if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
     }
     this.feeds.forEach(function (f) { f.start(); });
@@ -287,6 +311,12 @@
           error: function (e) { self._fatal(e); },
         });
         self.vdec.configure(config);
+        // A fresh decoder can only start from a keyframe. After a
+        // seek the chunk stream can resume mid-GOP (the demuxer's
+        // seek skips already-delivered samples, keyframes included),
+        // and feeding it delta chunks makes decode() throw a burst
+        // of "key frame required" errors until the next keyframe.
+        self._needKey = true;
         self._pumpDecoders();
       }).catch(function (e) { self._fatal(e); });
     } else {
@@ -309,11 +339,21 @@
 
   WCPlayer.prototype._onChunk = function (kind, chunk) {
     if (this.destroyed) return;
+    // During a seek chase the intermediate samples only exist to
+    // grow the parser's index (which happens inside the feed,
+    // whether the player keeps the chunk or not). Dropping them
+    // here saves a full decode of everything between the clamp
+    // point and the target.
+    if (this._chase && chunk.timestamp < (this._chase.target - 1) * 1e6) return;
     if (kind === 'video') this.vQueue.push(chunk); else this.aQueue.push(chunk);
     this._pumpDecoders();
   };
 
   WCPlayer.prototype._queueAheadSec = function () {
+    // While a seek chase is active the feeds must pull as fast as
+    // the network allows — the parsed index can only reach the seek
+    // target if the bytes arrive.
+    if (this._chase) return 0;
     var pos = this.position();
     var ahead = 0;
     if (this.vQueue.length) {
@@ -345,6 +385,10 @@
       var c = this.vQueue[this.vFeedIdx];
       if (this.started && c.timestamp > posUs + 3e6) break;
       this.vFeedIdx++;
+      if (this._needKey) {
+        if (c.type !== 'key') continue; // wait for a keyframe to open the fresh decoder
+        this._needKey = false;
+      }
       this._fedV = (this._fedV || 0) + 1;
       try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }
     }
@@ -474,6 +518,7 @@
   WCPlayer.prototype.seekTo = function (sec) {
     if (this.destroyed) return;
     var self = this;
+    this._clearChase();
     var target = Math.max(0, this.duration != null ? Math.min(sec, this.duration - 0.3) : sec);
     var wasPaused = this.paused;
     this.pausedPos = target;
@@ -489,10 +534,12 @@
     this.sources.forEach(function (s) { try { s.stop(); } catch (e) {} });
     this.sources = [];
     var rapTimes = [];
+    var videoRap = null;
     var indexSeekOk = true;
     this.feeds.forEach(function (f) {
       var rt = f.seekTo(target);
-      if (rt == null) indexSeekOk = false; else rapTimes.push(rt);
+      if (rt == null) indexSeekOk = false;
+      else { rapTimes.push(rt); if (f.carriesVideo) videoRap = rt; }
     });
     if (!indexSeekOk) {
       // No usable index: restart the feeds from zero and decode-drop
@@ -509,9 +556,16 @@
       var tracks = (this.info && this.info.tracks) || [];
       var byKind = {};
       tracks.forEach(function (t) { byKind[t.kind] = t; });
-      if (byKind.av) this.feeds.push(new TrackFeed(this._abs(byKind.av.url), feedHooks));
-      else {
-        if (byKind.video) this.feeds.push(new TrackFeed(this._abs(byKind.video.url), feedHooks));
+      if (byKind.av) {
+        var fav2 = new TrackFeed(this._abs(byKind.av.url), feedHooks);
+        fav2.carriesVideo = true;
+        this.feeds.push(fav2);
+      } else {
+        if (byKind.video) {
+          var fv2 = new TrackFeed(this._abs(byKind.video.url), feedHooks);
+          fv2.carriesVideo = true;
+          this.feeds.push(fv2);
+        }
         if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
       }
       this.feeds.forEach(function (f) { f.start(); });
@@ -520,9 +574,69 @@
     // belongs to the old timeline position.
     this.vQueue = []; this.aQueue = []; this.vFeedIdx = 0; this.aFeedIdx = 0;
     this._closeDecoder('v'); this._closeDecoder('a');
-    // Decoders reconfigure when the (re)parsed tracks report ready.
+    if (indexSeekOk) {
+      // Same-file seek: no new parse means no new onTrackReady, so
+      // rebuild the decoders from the stored configs right away.
+      if (this.vcfg) this._onTrackReady('video', this.vcfg);
+      if (this.acfg) this._onTrackReady('audio', this.acfg);
+      if (videoRap != null && videoRap < target - 0.5) {
+        // The parsed index didn't reach the target — mp4box clamped
+        // the restart to its last parsed keyframe. Chase it: re-seek
+        // as more of the file gets parsed (the feeds fetch ungated
+        // while a chase is active) until the index arrives.
+        this._chase = { target: target, tries: 0, rap: videoRap };
+        this._chaseTimer = setInterval(function () { self._chaseStep(); }, 1000);
+      }
+    }
+    // (On the from-zero fallback path the fresh feeds re-report their
+    // tracks, which reconfigures the decoders then.)
     if (!wasPaused) this.paused = false;
     this._setBuffering(true);
+  };
+
+  WCPlayer.prototype._clearChase = function () {
+    if (this._chaseTimer) { clearInterval(this._chaseTimer); this._chaseTimer = null; }
+    this._chase = null;
+  };
+
+  WCPlayer.prototype._chaseStep = function () {
+    if (this.destroyed || !this._chase) { this._clearChase(); return; }
+    var target = this._chase.target;
+    this._chase.tries++;
+    // Do NOT re-seek here: each feed seek aborts and restarts its
+    // download, and on a slow path the restart costs more than the
+    // interval between steps — an earlier version of this chase
+    // re-sought every 800ms and the downloads never delivered a
+    // single chunk (verified in the seek rig: feed offsets frozen
+    // for 30s). The clamped download already running IS what grows
+    // the index; just watch it, and seek once when it arrives.
+    var idx = 0;
+    this.feeds.forEach(function (f) {
+      if (f.carriesVideo && (f.indexTime || 0) > idx) idx = f.indexTime;
+    });
+    if (idx > (this._chase.rap || 0)) this._chase.rap = idx;
+    if (idx >= target - 0.5) {
+      var rap = null;
+      this.feeds.forEach(function (f) {
+        var rt = f.seekTo(target);
+        if (rt != null && f.carriesVideo) rap = rt;
+      });
+      this._clearChase();
+    } else if (this._chase.tries >= 90) {
+      // ~90s without arrival (very slow network): land on the best
+      // point the index has reached and play from there rather
+      // than buffering forever — the user can seek again.
+      var best = Math.min(this._chase.rap || 0, target);
+      var landed = null;
+      this.feeds.forEach(function (f) {
+        var rt = f.seekTo(best);
+        if (rt != null && f.carriesVideo) landed = rt;
+      });
+      var at = landed != null ? landed : best;
+      this.dropUntilUs = at * 1e6;
+      this.pausedPos = at;
+      this._clearChase();
+    }
   };
 
   WCPlayer.prototype.setVolume = function (v) {
@@ -615,6 +729,7 @@
 
   WCPlayer.prototype.destroy = function () {
     this.destroyed = true;
+    this._clearChase();
     if (this._raf) cancelAnimationFrame(this._raf);
     this.feeds.forEach(function (f) { f.destroy(); });
     this.feeds = [];

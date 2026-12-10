@@ -342,6 +342,7 @@
       var c = this.vQueue[this.vFeedIdx];
       if (this.started && c.timestamp > posUs + 4e6) break;
       this.vFeedIdx++;
+      this._fedV = (this._fedV || 0) + 1;
       try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }
     }
     // Audio: decode at most ~2.5s ahead of the playhead — decoded
@@ -361,6 +362,8 @@
 
   WCPlayer.prototype._onVideoFrame = function (frame) {
     if (this.destroyed) { try { frame.close(); } catch (e) {} return; }
+    this._framesIn = (this._framesIn || 0) + 1;
+    this._lastFrameTs = frame.timestamp / 1e6;
     if (frame.timestamp < this.dropUntilUs - 20000) { try { frame.close(); } catch (e) {} return; }
     this.frames.push(frame);
     if (this.frames.length > 120) { var old = this.frames.shift(); try { old.close(); } catch (e) {} }

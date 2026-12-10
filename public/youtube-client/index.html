@@ -769,11 +769,16 @@ main{padding:14px 18px 30px}
             beaconDiag('wc-progress', {
               at: ms, provider: it.provider || 'youtube', firstFrame: wcFirstFrame,
               bytes: wcPlayer.feeds.map(function (f) { return f.offset; }),
-              vq: wcPlayer.vQueue.length, aq: wcPlayer.aQueue.length,
+              vq: wcPlayer.vQueue.length - wcPlayer.vFeedIdx, aq: wcPlayer.aQueue.length - wcPlayer.aFeedIdx,
               frames: wcPlayer.stats().framesRendered, started: wcPlayer.started,
               pos: +wcPlayer.position().toFixed(1),
               vdec: wcPlayer.vdec ? wcPlayer.vdec.state : null,
               adec: wcPlayer.adec ? wcPlayer.adec.state : null,
+              vFed: wcPlayer._fedV || 0, vIn: wcPlayer._framesIn || 0,
+              vFrameTs: wcPlayer._lastFrameTs != null ? +wcPlayer._lastFrameTs.toFixed(2) : null,
+              vDQ: wcPlayer.vdec ? wcPlayer.vdec.decodeQueueSize : null,
+              vHeadTs: wcPlayer.vQueue[wcPlayer.vFeedIdx] ? +(wcPlayer.vQueue[wcPlayer.vFeedIdx].timestamp / 1e6).toFixed(2) : null,
+              vBuf: wcPlayer.frames.length,
             });
           } catch (e) {}
         }, ms);

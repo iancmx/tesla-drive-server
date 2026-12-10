@@ -93,7 +93,9 @@ Open `https://your-host/youtube-client/` in the car.
 
 Sign-in uses Google's device flow for TVs: the car shows a short code,
 you approve it on your phone. It unlocks Subscriptions, Liked videos
-and Playlists in the car. No Firebase and no API key are involved —
+and Playlists in the car. The sign-in card also shows a QR code — scan
+it with your phone to open the approval page, then type the code shown
+on the car. No Firebase and no API key are involved —
 but you do need your own Google Cloud OAuth client:
 
 1. [Google Cloud Console](https://console.cloud.google.com/) → create
@@ -114,10 +116,14 @@ home rail, use the cookies.txt feeds above.
 
 In the Jellyfin tab, enter your server address, username and password.
 The password is used once to sign in and is **never stored** — the
-server keeps an in-memory session and the car keeps only an opaque
-session id. Continue Watching, library browsing and per-item resume
+server keeps the session on disk (`jellyfin-sessions.json` in the
+config dir, mode 600), so it survives container restarts and deploys,
+and the car keeps only an opaque session id. Continue Watching, library browsing and per-item resume
 come from your Jellyfin server; while you watch, progress is reported
 back, so other Jellyfin clients stay in sync.
+
+YouTube videos you started show a red progress bar on their thumbnails
+and resume where you left off (stored only in the car browser).
 
 ## Security notes
 

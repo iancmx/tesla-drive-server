@@ -159,6 +159,7 @@ main{padding:14px 18px 30px}
 .pcard .psub{color:var(--sub);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .progbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
 .progbar i{display:block;height:100%;background:var(--accent-jf)}
+.progbar.yt i{background:var(--accent-yt)}
 .jfgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:22px 14px;margin-top:6px}
 .jfgrid .pcard{width:auto}
 .tabfade{animation:tabin 180ms ease-out}
@@ -315,6 +316,39 @@ main{padding:14px 18px 30px}
   var playSeq = 0, durationSec = null, isLiveStream = false;
   var baseTimeSec = 0, scrubbing = false, seekInFlight = false;
   var lastItem = null, lastPosSec = 0, lastWasLive = false; // remembered on Stop so Resume can restart there
+  // YouTube watch progress, local to this browser only: videoId ->
+  // {pos, dur, at}. Jellyfin has its own server-side resume; this is
+  // for YouTube videos, which have none. Capped at ~200 entries.
+  var ytProgress = {};
+  try { ytProgress = JSON.parse(localStorage.getItem('tdYtProgress') || '{}') || {}; } catch (e) { ytProgress = {}; }
+  var ytProgLastSave = 0;
+  function ytProgressSave() {
+    try {
+      var ids = Object.keys(ytProgress).sort(function (a, b) { return ytProgress[a].at - ytProgress[b].at; });
+      while (ids.length > 200) delete ytProgress[ids.shift()];
+      localStorage.setItem('tdYtProgress', JSON.stringify(ytProgress));
+    } catch (e) {}
+  }
+  function ytProgressPct(id) {
+    var e = ytProgress[id];
+    if (!e || !e.dur || e.dur <= 0) return 0;
+    return Math.max(0, Math.min(100, e.pos / e.dur * 100));
+  }
+  // Record the current position (throttled to 5s while playing; force
+  // saves on pause/stop). Finished videos (95%+) drop their entry.
+  function ytProgressRecord(force) {
+    if (!cur || !curId || cur.provider === 'jellyfin' || isLiveStream) return;
+    if (!force && !(wcActive && wcPlayer && !wcPlayer.paused)) return;
+    var pos = currentPosition();
+    if (!durationSec || durationSec <= 0 || pos <= 5) return;
+    var now = Date.now();
+    if (!force && now - ytProgLastSave < 5000) return;
+    ytProgLastSave = now;
+    if (pos >= durationSec * 0.95) delete ytProgress[curId];
+    else ytProgress[curId] = { pos: Math.round(pos), dur: Math.round(durationSec), at: now };
+    ytProgressSave();
+  }
+  function ytProgressClear() { if (curId) { delete ytProgress[curId]; ytProgressSave(); } }
   var audioRestartAt = 0; // last audio-pipe (re)start; its position is unmeasurable until it plays
 
   var CHIPS = ['All', 'Music', 'Gaming', 'News', 'Live', 'Technology', 'Cars', 'Comedy', 'Sports', 'Science', 'Travel'];
@@ -383,6 +417,12 @@ main{padding:14px 18px 30px}
       if (dur) {
         var badge = document.createElement('span'); badge.className = 'durbadge';
         badge.textContent = dur; tw.appendChild(badge);
+      }
+      var ypct = ytProgressPct(it.id);
+      if (ypct >= 2 && ypct <= 95) {
+        var pb = document.createElement('div'); pb.className = 'progbar yt';
+        var fill = document.createElement('i'); fill.style.width = ypct + '%';
+        pb.appendChild(fill); tw.appendChild(pb);
       }
       var meta = document.createElement('div'); meta.className = 'cardmeta';
       var av = document.createElement('div'); av.className = 'avatar';
@@ -595,6 +635,7 @@ main{padding:14px 18px 30px}
       seek.value = Math.floor(pos);
       $('timeNow').textContent = fmtDur(pos);
     }
+    ytProgressRecord(false);
     var pb = $('npPause');
     if (pb) {
       var wcPausedNow = !!(wcActive && wcPlayer && wcPlayer.paused);
@@ -765,6 +806,7 @@ main{padding:14px 18px 30px}
         },
         onEnded: function () {
           if (token !== playSeq) return;
+          ytProgressClear();
           setBufferingUI(false);
           $('npState').textContent = 'Ended';
           updateSeekUI();
@@ -823,6 +865,7 @@ main{padding:14px 18px 30px}
   }
 
   function teardownWC() {
+    ytProgressRecord(true);
     jfProgressStop();
     if (wcUiTimer) { clearInterval(wcUiTimer); wcUiTimer = null; }
     if (wcPlayer) { try { wcPlayer.destroy(); } catch (e) {} wcPlayer = null; }
@@ -947,7 +990,19 @@ main{padding:14px 18px 30px}
     if (tr) loadCues(tr);
   };
 
-  function play(it) { startPlayback(it, 0); }
+  function play(it) {
+    // YouTube only: resume where the browser last left off (Jellyfin
+    // already resumes via its own resumeSec). Near the start or the
+    // end, just start from 0.
+    if (!it.provider || it.provider === 'youtube') {
+      var saved = ytProgress[it.id];
+      if (saved && saved.pos > 15 && saved.dur && saved.pos < saved.dur - 30) {
+        startPlayback(it, saved.pos);
+        return;
+      }
+    }
+    startPlayback(it, 0);
+  }
 
   function stopPlayback() {
     // Remember where we were so Resume can restart at the same spot.
@@ -975,6 +1030,7 @@ main{padding:14px 18px 30px}
       // queues, resume is instant, nothing restarts.
       if (wcPlayer.paused) { wcPlayer.play(); $('npState').textContent = 'Playing'; }
       else { wcPlayer.pause(); $('npState').textContent = 'Paused'; }
+      ytProgressRecord(true);
       updateSeekUI();
     }
   }
@@ -1185,6 +1241,12 @@ main{padding:14px 18px 30px}
     var tw = document.createElement('div'); tw.className = 'thumbwrap';
     var img = document.createElement('img'); img.alt = ''; thumb(v.id, img);
     tw.appendChild(img);
+    var ypct = ytProgressPct(v.id);
+    if (ypct >= 2 && ypct <= 95) {
+      var pb = document.createElement('div'); pb.className = 'progbar yt';
+      var fill = document.createElement('i'); fill.style.width = ypct + '%';
+      pb.appendChild(fill); tw.appendChild(pb);
+    }
     var meta = document.createElement('div'); meta.className = 'cardmeta';
     var av = document.createElement('div'); av.className = 'avatar';
     av.style.background = avatarColor(v.channel);

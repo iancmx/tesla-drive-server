@@ -6,3 +6,4 @@ probe-reports/
 .env.integrations
 .claude/
 .impeccable/config.local.json
+config/jellyfin-sessions.json

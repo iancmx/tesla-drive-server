@@ -13,6 +13,8 @@
  */
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const { URL } = require('url');
@@ -480,14 +482,54 @@ function registerV2(app, { ytDlp }) {
     return envJf.ready;
   }
 
-  const jfSessions = new Map(); // sid -> { client, lastSeen }
-  const JF_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+  const jfSessions = new Map(); // sid -> { client, userName, serverName, lastSeen }
+  const JF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const JF_LASTSEEN_SAVE_MS = 60 * 60 * 1000; // persist lastSeen at most hourly per sid
+  // Sessions persist to disk so a container restart (which update.sh
+  // does on every deploy) does not log the car out. The file holds
+  // Jellyfin access tokens — same sensitivity as cookies.txt: mode
+  // 600, never logged, never committed (see .gitignore). It lives
+  // next to cookies.txt when that path is configured, else /config,
+  // else the repo's config/ dir.
+  const jfSessionsFile = (() => {
+    const cookies = process.env.YT_DLP_COOKIES || '';
+    if (cookies) return path.join(path.dirname(cookies), 'jellyfin-sessions.json');
+    try { if (fs.existsSync('/config')) return '/config/jellyfin-sessions.json'; } catch (e) {}
+    return path.join(__dirname, '..', 'config', 'jellyfin-sessions.json');
+  })();
+  function jfSaveSessions() {
+    try {
+      const obj = {};
+      for (const [sid, s] of jfSessions) {
+        obj[sid] = { client: s.client, userName: s.userName || '', serverName: s.serverName || '', lastSeen: s.lastSeen };
+      }
+      fs.mkdirSync(path.dirname(jfSessionsFile), { recursive: true });
+      fs.writeFileSync(jfSessionsFile, JSON.stringify(obj), { mode: 0o600 });
+    } catch (e) { console.error('[v2] jellyfin sessions save failed: ' + e.message); }
+  }
+  function jfLoadSessions() {
+    try {
+      if (!fs.existsSync(jfSessionsFile)) return;
+      const obj = JSON.parse(fs.readFileSync(jfSessionsFile, 'utf8'));
+      const now = Date.now();
+      for (const [sid, s] of Object.entries(obj || {})) {
+        if (!s || !s.client || !s.client.baseUrl || !s.client.token || !s.client.userId) continue;
+        if (now - (s.lastSeen || 0) > JF_SESSION_TTL_MS) continue;
+        jfSessions.set(sid, { client: s.client, userName: s.userName || '', serverName: s.serverName || '', lastSeen: s.lastSeen || now });
+      }
+      if (jfSessions.size) console.log('[v2] jellyfin restored ' + jfSessions.size + ' session(s) from disk');
+    } catch (e) { /* missing or corrupt file: start empty */ }
+  }
+  jfLoadSessions();
   function jfSessionClient(sid) {
     if (!sid) return null;
     const s = jfSessions.get(String(sid));
     if (!s) return null;
-    if (Date.now() - s.lastSeen > JF_SESSION_TTL_MS) { jfSessions.delete(String(sid)); return null; }
-    s.lastSeen = Date.now();
+    if (Date.now() - s.lastSeen > JF_SESSION_TTL_MS) { jfSessions.delete(String(sid)); jfSaveSessions(); return null; }
+    const now = Date.now();
+    const stale = now - s.lastSeen > JF_LASTSEEN_SAVE_MS;
+    s.lastSeen = now;
+    if (stale) jfSaveSessions();
     return s.client;
   }
   async function getJfClient(req) {
@@ -534,13 +576,14 @@ function registerV2(app, { ytDlp }) {
       if (!r || !r.AccessToken || !r.User) throw new Error('unexpected auth response');
       const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken };
       const sid = crypto.randomBytes(18).toString('base64url');
-      jfSessions.set(sid, { client, lastSeen: Date.now() });
-      if (jfSessions.size > 50) jfSessions.delete(jfSessions.keys().next().value);
       let serverName = '';
       try {
         const pub = await fetchJson(baseUrl + '/System/Info/Public', {});
         serverName = (pub && pub.ServerName) || '';
       } catch (e) { /* name is cosmetic */ }
+      jfSessions.set(sid, { client, userName: r.User.Name, serverName, lastSeen: Date.now() });
+      if (jfSessions.size > 50) jfSessions.delete(jfSessions.keys().next().value);
+      jfSaveSessions();
       console.log('[v2] jellyfin connect ok user=' + r.User.Name + ' server=' + baseUrl);
       res.json({ ok: true, session: sid, user: { id: r.User.Id, name: r.User.Name }, server: { name: serverName, url: baseUrl } });
     } catch (e) {
@@ -551,7 +594,7 @@ function registerV2(app, { ytDlp }) {
 
   app.post('/api/v2/jellyfin/disconnect', (req, res) => {
     const sid = (req.body && req.body.jf) || '';
-    if (sid) jfSessions.delete(String(sid));
+    if (sid) { jfSessions.delete(String(sid)); jfSaveSessions(); }
     res.json({ ok: true });
   });
 

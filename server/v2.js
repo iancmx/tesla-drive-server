@@ -197,6 +197,77 @@ function registerV2(app, { ytDlp }) {
     return true;
   }
 
+  // ---- Segment index (sidx) -----------------------------------------
+  // A fragmented MP4 can carry a segment index near its head mapping
+  // fragment start times to byte offsets. Handing that table to the
+  // client lets a seek jump its download straight to the target
+  // fragment instead of downloading everything in between (at a few
+  // hundred KB/s a 4-minute skip otherwise takes minutes — the
+  // download-through chase is the fallback for files without one).
+  // Returns [{t, off}] or null.
+  function parseSidx(buf) {
+    let pos = 0;
+    const frags = [];
+    while (pos + 8 <= buf.length) {
+      let size = buf.readUInt32BE(pos);
+      const type = buf.toString('latin1', pos + 4, pos + 8);
+      let hdr = 8;
+      if (size === 1) { size = Number(buf.readBigUInt64BE(pos + 8)); hdr = 16; }
+      if (size === 0 || size < hdr) break;
+      if (type === 'moof') break;
+      if (type === 'sidx') {
+        const p = pos + hdr;
+        const version = buf[p];
+        const timescale = buf.readUInt32BE(p + 8);
+        let t, off, q;
+        if (version === 1) {
+          t = Number(buf.readBigUInt64BE(p + 12)) / timescale;
+          off = pos + size + Number(buf.readBigUInt64BE(p + 20));
+          q = p + 28;
+        } else {
+          t = buf.readUInt32BE(p + 12) / timescale;
+          off = pos + size + buf.readUInt32BE(p + 16);
+          q = p + 20;
+        }
+        const refCount = buf.readUInt16BE(q + 2);
+        q += 4;
+        for (let i = 0; i < refCount; i++) {
+          const refSize = buf.readUInt32BE(q) & 0x7fffffff;
+          const dur = buf.readUInt32BE(q + 4) / timescale;
+          frags.push({ t: +t.toFixed(3), off });
+          t += dur; off += refSize; q += 12;
+        }
+      }
+      pos += size;
+    }
+    return frags.length ? frags : null;
+  }
+
+  // Fetch the head of a media file and parse its sidx. Best-effort:
+  // any failure just means the client falls back to the seek chase.
+  async function fetchFragments(url) {
+    try {
+      let current = url;
+      for (let hop = 0; hop < 4; hop++) {
+        const { up } = await openUpstream(current, { method: 'GET', headers: { Range: 'bytes=0-4194303' } });
+        if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location) {
+          up.resume();
+          current = new URL(up.headers.location, current).toString();
+          continue;
+        }
+        if (up.statusCode !== 200 && up.statusCode !== 206) { up.resume(); return null; }
+        const chunks = [];
+        let size = 0;
+        for await (const ch of up) {
+          chunks.push(ch); size += ch.length;
+          if (size >= 4 * 1024 * 1024) { try { up.destroy(); } catch (e) {} break; }
+        }
+        return parseSidx(Buffer.concat(chunks));
+      }
+      return null;
+    } catch (e) { return null; }
+  }
+
   function pickYouTubeTracks(info, quality) {
     const formats = (info.formats || []).filter(isDirectFile);
     const videos = formats
@@ -333,15 +404,17 @@ function registerV2(app, { ytDlp }) {
       };
       const vTok = putMediaToken({ url: picked.video.url, mime: 'video/mp4', refresh: mkRefresh(picked.video.format_id) });
       const aTok = putMediaToken({ url: picked.audio.url, mime: 'audio/mp4', refresh: mkRefresh(picked.audio.format_id) });
-      console.log('[v2] stream-info v=' + id + ' q=' + (picked.video.height) + 'p resolve=' + (Date.now() - t0) + 'ms');
+      const [vFrags, aFrags] = await Promise.all([fetchFragments(picked.video.url), fetchFragments(picked.audio.url)]);
+      console.log('[v2] stream-info v=' + id + ' q=' + (picked.video.height) + 'p resolve=' + (Date.now() - t0) + 'ms' +
+        ' frags=' + (vFrags ? vFrags.length : 0) + '/' + (aFrags ? aFrags.length : 0));
       res.json({
         ok: true, provider: 'youtube', id,
         title: info.title || '', duration: info.duration || null, live: false,
         tracks: [
           { kind: 'video', codec: picked.video.vcodec, width: picked.video.width, height: picked.video.height,
-            bitrate: Math.round((picked.video.tbr || 0) * 1000), url: '/api/v2/media/' + vTok },
+            bitrate: Math.round((picked.video.tbr || 0) * 1000), url: '/api/v2/media/' + vTok, fragments: vFrags },
           { kind: 'audio', codec: picked.audio.acodec, bitrate: Math.round((picked.audio.abr || picked.audio.tbr || 0) * 1000),
-            sampleRate: picked.audio.asr || 44100, channels: 2, url: '/api/v2/media/' + aTok },
+            sampleRate: picked.audio.asr || 44100, channels: 2, url: '/api/v2/media/' + aTok, fragments: aFrags },
         ],
         heights: picked.heights,
         captions: pickCaptionTracks(info, id),

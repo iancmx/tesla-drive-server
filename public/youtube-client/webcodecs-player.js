@@ -90,6 +90,8 @@
     this.baseCts = {};         // per kind: first sample cts (timeline zero)
     this.ended = false;
     this._abort = null;
+    this.fragments = null;     // [{t, off}] segment index from the server (sidx), when the file has one
+    this._shift = null;        // {from, base}: after a byte jump, appended bytes are re-based to base + (real - from)
     this._wireFile();
   }
 
@@ -164,7 +166,7 @@
         if (r.done) break;
         var chunk = r.value;
         var ab = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
-        ab.fileStart = this.offset;
+        ab.fileStart = this._shift ? this._shift.base + (this.offset - this._shift.from) : this.offset;
         this.offset += chunk.byteLength;
         if (!this.initDone) this.initBytes.push({ ab: ab, fileStart: ab.fileStart });
         this.file.appendBuffer(ab);
@@ -208,6 +210,72 @@
     this.ended = false;
     this._pump(res.offset, 'bytes=' + res.offset + '-');
     return res.time;
+  };
+
+  // Byte jump: restart the download at the fragment that contains
+  // `sec`, using the segment index the server parsed from the file's
+  // sidx box. The parser is rebuilt around that fragment — the
+  // cached init segment is replayed, then the fragment's bytes are
+  // appended as if they immediately followed it (the _shift mapping
+  // in _pump). The parser therefore sees one contiguous, well-formed
+  // file that simply starts at the target fragment; no gap is ever
+  // presented to it (a real gap is what froze seeks in the first
+  // place). baseCts and indexTime live on the feed rather than the
+  // parser, so chunk timestamps stay on the absolute timeline
+  // across the rebuild. Returns the fragment's start time, or null
+  // when this feed can't jump (no table, or the init segment isn't
+  // cached yet) — the caller then uses the index seek / chase.
+  TrackFeed.prototype.jumpTo = function (sec) {
+    if (!this.fragments || !this.fragments.length || !this.initDone || !this.initBytes.length) return null;
+    var initSeg = this._initSegment();
+    if (!initSeg) return null;
+    var frag = this.fragments[0];
+    for (var i = 0; i < this.fragments.length; i++) {
+      if (this.fragments[i].t <= sec + 0.001) frag = this.fragments[i]; else break;
+    }
+    this._gen = (this._gen || 0) + 1;
+    if (this._abort) try { this._abort.abort(); } catch (e) {}
+    this.ended = false;
+    this._wireFile();
+    var ab = initSeg.buffer.slice(initSeg.byteOffset, initSeg.byteOffset + initSeg.byteLength);
+    ab.fileStart = 0;
+    try { this.file.appendBuffer(ab); } catch (e) { return null; }
+    this._shift = { from: frag.off, base: initSeg.byteLength };
+    this._pump(frag.off, 'bytes=' + frag.off + '-');
+    return frag.t;
+  };
+
+  // The exact init segment: the concatenated cached head bytes cut
+  // at the first moof box, so the rebuilt parser's stream ends on a
+  // box boundary. (Replaying the raw network chunks instead would
+  // end mid-mdat — the parser would then swallow the target
+  // fragment as that fragment's remaining payload and stall with
+  // zero samples, however much data arrived. Verified in the jump
+  // rig: both downloads ran to EOF, nothing was ever emitted.)
+  TrackFeed.prototype._initSegment = function () {
+    if (this._initSegCache) return this._initSegCache;
+    var total = 0;
+    for (var i = 0; i < this.initBytes.length; i++) total += this.initBytes[i].ab.byteLength;
+    var all = new Uint8Array(total);
+    var off = 0;
+    for (var j = 0; j < this.initBytes.length; j++) {
+      all.set(new Uint8Array(this.initBytes[j].ab), off);
+      off += this.initBytes[j].ab.byteLength;
+    }
+    var dv = new DataView(all.buffer);
+    var pos = 0;
+    while (pos + 8 <= all.length) {
+      var size = dv.getUint32(pos);
+      var type = String.fromCharCode(all[pos + 4], all[pos + 5], all[pos + 6], all[pos + 7]);
+      if (size === 1) { if (pos + 16 > all.length) return null; size = Number(dv.getBigUint64(pos + 8)); }
+      if (size === 0 || size < 8) return null;
+      if (type === 'moof') {
+        this._initSegCache = all.subarray(0, pos);
+        return this._initSegCache;
+      }
+      pos += size;
+    }
+    return null;
   };
 
   TrackFeed.prototype.destroy = function () {
@@ -276,14 +344,20 @@
     if (byKind.av) {
       var fav = new TrackFeed(this._abs(byKind.av.url), feedHooks);
       fav.carriesVideo = true;
+      fav.fragments = byKind.av.fragments || null;
       this.feeds.push(fav);
     } else {
       if (byKind.video) {
         var fv = new TrackFeed(this._abs(byKind.video.url), feedHooks);
         fv.carriesVideo = true;
+        fv.fragments = byKind.video.fragments || null;
         this.feeds.push(fv);
       }
-      if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
+      if (byKind.audio) {
+        var fa = new TrackFeed(this._abs(byKind.audio.url), feedHooks);
+        fa.fragments = byKind.audio.fragments || null;
+        this.feeds.push(fa);
+      }
     }
     this.feeds.forEach(function (f) { f.start(); });
     this._raf = requestAnimationFrame(this._render.bind(this));
@@ -536,11 +610,30 @@
     var rapTimes = [];
     var videoRap = null;
     var indexSeekOk = true;
-    this.feeds.forEach(function (f) {
-      var rt = f.seekTo(target);
-      if (rt == null) indexSeekOk = false;
-      else { rapTimes.push(rt); if (f.carriesVideo) videoRap = rt; }
+    // Byte jump first: when every feed has a segment index and its
+    // init segment cached, jump straight to the target's fragment.
+    // All-or-nothing — the precheck mirrors jumpTo's own conditions
+    // so no feed is left half-jumped when another can't.
+    var jumped = false;
+    var canJump = this.feeds.length > 0 && this.feeds.every(function (f) {
+      return f.fragments && f.fragments.length && f.initDone && f.initBytes.length;
     });
+    if (canJump) {
+      var jOk = true;
+      this.feeds.forEach(function (f) {
+        var rt = f.jumpTo(target);
+        if (rt == null) jOk = false;
+        else if (f.carriesVideo) videoRap = rt;
+      });
+      jumped = jOk;
+    }
+    if (!jumped) {
+      this.feeds.forEach(function (f) {
+        var rt = f.seekTo(target);
+        if (rt == null) indexSeekOk = false;
+        else { rapTimes.push(rt); if (f.carriesVideo) videoRap = rt; }
+      });
+    }
     if (!indexSeekOk) {
       // No usable index: restart the feeds from zero and decode-drop
       // up to the target (correct, just slower for deep seeks).
@@ -559,14 +652,20 @@
       if (byKind.av) {
         var fav2 = new TrackFeed(this._abs(byKind.av.url), feedHooks);
         fav2.carriesVideo = true;
+        fav2.fragments = byKind.av.fragments || null;
         this.feeds.push(fav2);
       } else {
         if (byKind.video) {
           var fv2 = new TrackFeed(this._abs(byKind.video.url), feedHooks);
           fv2.carriesVideo = true;
+          fv2.fragments = byKind.video.fragments || null;
           this.feeds.push(fv2);
         }
-        if (byKind.audio) this.feeds.push(new TrackFeed(this._abs(byKind.audio.url), feedHooks));
+        if (byKind.audio) {
+          var fa2 = new TrackFeed(this._abs(byKind.audio.url), feedHooks);
+          fa2.fragments = byKind.audio.fragments || null;
+          this.feeds.push(fa2);
+        }
       }
       this.feeds.forEach(function (f) { f.start(); });
     }
@@ -577,9 +676,11 @@
     if (indexSeekOk) {
       // Same-file seek: no new parse means no new onTrackReady, so
       // rebuild the decoders from the stored configs right away.
+      // (After a byte jump the rebuilt parser does re-report its
+      // tracks; rebuilding here too is harmless — same configs.)
       if (this.vcfg) this._onTrackReady('video', this.vcfg);
       if (this.acfg) this._onTrackReady('audio', this.acfg);
-      if (videoRap != null && videoRap < target - 0.5) {
+      if (!jumped && videoRap != null && videoRap < target - 0.5) {
         // The parsed index didn't reach the target — mp4box clamped
         // the restart to its last parsed keyframe. Chase it: re-seek
         // as more of the file gets parsed (the feeds fetch ungated

@@ -330,17 +330,20 @@
   WCPlayer.prototype._pumpDecoders = function () {
     if (this.destroyed) return;
     var posUs = this.position() * 1e6;
-    // Video: keep the decoder fed while it has room, but never decode
-    // more than ~4s ahead of the playhead. Decoded frames waiting in
-    // this.frames are the expensive queue (each is a full GPU image);
-    // left ungated the decoder races to the end of the file, the
-    // 120-frame cap discards the oldest frames — the very ones the
-    // renderer is waiting for — and the picture freezes on an early
-    // frame while the clock runs on. (Verified in the browser
-    // self-test: frames rendered froze while position advanced.)
+    // Video: keep the decoder fed while it has room. The binding
+    // constraint is the decoded-frame buffer: those frames are full
+    // GPU images, and if the decoder outruns the renderer the buffer
+    // cap evicts the oldest frames — the very ones the renderer is
+    // waiting for — and the picture livelocks on an early frame while
+    // the clock runs on. A timestamp-only gate is not enough: at
+    // 60fps a 120-frame buffer holds 2s, less than a 4s decode lead,
+    // so the head frame kept receding from the playhead (seen live
+    // 2026-12-09: 590 frames decoded, 31 drawn, buffer pinned full).
+    // Gate on the buffer level itself, with the timestamp as a cap.
     while (this.vdec && this.vdec.state === 'configured' && this.vdec.decodeQueueSize < 8 && this.vFeedIdx < this.vQueue.length) {
+      if (this.frames.length >= 60) break;
       var c = this.vQueue[this.vFeedIdx];
-      if (this.started && c.timestamp > posUs + 4e6) break;
+      if (this.started && c.timestamp > posUs + 3e6) break;
       this.vFeedIdx++;
       this._fedV = (this._fedV || 0) + 1;
       try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }

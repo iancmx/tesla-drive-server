@@ -181,8 +181,24 @@ function registerV2(app, { ytDlp }) {
     return JSON.parse(out);
   }
 
+  // A playable track is a direct media file, not a manifest. Some
+  // videos expose HLS manifest entries in the format list whose codec
+  // fields describe the underlying variant (avc1, real height, high
+  // bitrate) — they outrank the direct formats in a naive sort, and
+  // the player then feeds playlist text to the demuxer and buffers
+  // forever (seen live 2026-12-09: itag 311, application/vnd.apple
+  // .mpegurl). Direct googlevideo files carry protocol http/https;
+  // manifests are m3u8_native / http_dash_segments and their URLs
+  // contain the manifest path.
+  function isDirectFile(f) {
+    if (!f || !f.url || !/^https?:\/\//.test(f.url)) return false;
+    if (f.protocol && f.protocol !== 'http' && f.protocol !== 'https') return false;
+    if (/\.m3u8($|\?)|\/api\/manifest\//.test(f.url)) return false;
+    return true;
+  }
+
   function pickYouTubeTracks(info, quality) {
-    const formats = (info.formats || []).filter((f) => f && f.url && /^https?:\/\//.test(f.url));
+    const formats = (info.formats || []).filter(isDirectFile);
     const videos = formats
       .filter((f) => f.vcodec && f.vcodec.startsWith('avc1') && (!f.acodec || f.acodec === 'none') && f.height)
       .sort((a, b) => (b.height - a.height) || ((b.tbr || 0) - (a.tbr || 0)));
@@ -311,7 +327,7 @@ function registerV2(app, { ytDlp }) {
       }
       const mkRefresh = (itag) => async () => {
         const fresh = await resolveYouTubeFormats(id);
-        const f = (fresh.formats || []).find((x) => String(x.format_id) === String(itag) && x.url);
+        const f = (fresh.formats || []).find((x) => String(x.format_id) === String(itag) && isDirectFile(x));
         if (!f) throw new Error('format gone on re-resolve');
         return f.url;
       };

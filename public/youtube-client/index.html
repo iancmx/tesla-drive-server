@@ -759,6 +759,25 @@ main{padding:14px 18px 30px}
       wcPlayer = p;
       p.setVolume($('vol').value / 100);
       p.load(info, baseTimeSec);
+      // Stall diagnostics: snapshot the player's internals a few
+      // seconds in, so a play that never starts can be told apart
+      // (no bytes / no samples / no decode) from the server logs.
+      [6000, 15000].forEach(function (ms) {
+        setTimeout(function () {
+          if (token !== playSeq || !wcPlayer) return;
+          try {
+            beaconDiag('wc-progress', {
+              at: ms, provider: it.provider || 'youtube', firstFrame: wcFirstFrame,
+              bytes: wcPlayer.feeds.map(function (f) { return f.offset; }),
+              vq: wcPlayer.vQueue.length, aq: wcPlayer.aQueue.length,
+              frames: wcPlayer.stats().framesRendered, started: wcPlayer.started,
+              pos: +wcPlayer.position().toFixed(1),
+              vdec: wcPlayer.vdec ? wcPlayer.vdec.state : null,
+              adec: wcPlayer.adec ? wcPlayer.adec.state : null,
+            });
+          } catch (e) {}
+        }, ms);
+      });
       wcFpsCount = p.stats().framesRendered; wcFpsAt = performance.now();
       wcUiTimer = setInterval(function () {
         if (token !== playSeq || !wcPlayer) return;

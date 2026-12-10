@@ -232,6 +232,12 @@ app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {
         (d.stageSec ?? '?') + 's drift=' + (d.drift ?? '?') + 's q=' + (d.quality ?? '?') +
         ' mode=' + (d.mode ?? '?'));
     }
+    // Modern-player diagnostics: errors and stall snapshots from the
+    // WebCodecs client, logged so they can be read alongside the [v2]
+    // server lines after a failed play.
+    if (req.body && (req.body.kind === 'wc-error' || req.body.kind === 'wc-progress') && req.body.data) {
+      console.log('[client] ' + req.body.kind + ' ' + JSON.stringify(req.body.data).slice(0, 320));
+    }
     // Retention: keep only the newest 50 reports (ISO names sort by age),
     // so this unauthenticated endpoint can't fill the disk.
     try {

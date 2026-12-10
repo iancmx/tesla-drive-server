@@ -138,6 +138,21 @@ function registerV2(app, { ytDlp }) {
       if (entry.mime && !up.headers['content-type']) res.setHeader('Content-Type', entry.mime);
       res.setHeader('Cache-Control', 'no-store');
       if (req.method === 'HEAD') { up.resume(); return res.end(); }
+      // Delivery diagnostics: how many bytes actually left for the
+      // client, and how the stream ended. A play that stalls in the
+      // browser shows up here as a small `sent=` that never grows.
+      const mediaT0 = Date.now();
+      let mediaSent = 0;
+      up.on('data', (ch) => { mediaSent += ch.length; });
+      const mediaPath = (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })();
+      console.log('[v2] media start ' + up.statusCode + ' ' + (up.headers['content-type'] || entry.mime || '?') +
+        ' len=' + (up.headers['content-length'] || '?') + ' range=' + (req.headers.range ? 'y' : 'n') + ' path=' + mediaPath);
+      res.on('finish', () => {
+        console.log('[v2] media done sent=' + mediaSent + ' in ' + (Date.now() - mediaT0) + 'ms path=' + mediaPath);
+      });
+      res.on('close', () => {
+        if (!res.writableEnded) console.log('[v2] media aborted sent=' + mediaSent + ' in ' + (Date.now() - mediaT0) + 'ms path=' + mediaPath);
+      });
       up.pipe(res);
       req.on('close', () => { try { up.destroy(); } catch (e) {} });
       return;
@@ -556,7 +571,8 @@ function registerV2(app, { ytDlp }) {
       });
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
-      console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl);
+      console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
+        ' path=' + (() => { try { return new URL(withKey).pathname; } catch (e) { return '?'; } })());
       res.json({
         ok: true, provider: 'jellyfin', id,
         title: ms.Name || '', duration: ms.RunTimeTicks ? Math.round(ms.RunTimeTicks / 1e7) : null, live: false,

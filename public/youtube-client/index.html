@@ -155,6 +155,38 @@ main{padding:14px 18px 30px}
 .pcard{width:158px}
 .pcard.wide{width:264px}
 .pcard img{width:100%;height:100%;display:block;object-fit:cover}
+.jfsearch{display:flex;gap:10px;margin-top:16px}
+.jfsearch input{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:12px;color:var(--text);font-size:16px;padding:13px 16px;min-height:54px;outline:none}
+.jfsearch input:focus{border-color:var(--accent-jf)}
+.jfsearch .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:12px;padding:0 22px;font-size:16px;font-weight:700;min-height:54px}
+.jfsort{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--sub);font-size:14.5px}
+.jfsort select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:10px 12px;min-height:48px}
+.jfhero{position:relative;border-radius:14px;overflow:hidden;background:var(--surface-2);aspect-ratio:16/7;margin-top:14px}
+.jfhero img{width:100%;height:100%;display:block;object-fit:cover}
+.jfhero .shade{position:absolute;inset:0;background:linear-gradient(to top,rgba(5,5,10,.88) 0%,rgba(5,5,10,.25) 55%,transparent 100%)}
+.jfhero .cap{position:absolute;left:20px;right:20px;bottom:16px}
+.jfhero .cap .t{font-size:clamp(24px,4.4vw,38px);font-weight:800;line-height:1.12}
+.jfhero .cap .m{color:#d7d7e0;font-size:15px;margin-top:6px}
+.jfmeta{color:var(--sub);font-size:15px;margin-top:14px;line-height:1.5}
+.jfmeta b{color:var(--text);font-weight:600}
+.jfoverview{font-size:16px;line-height:1.6;margin-top:10px;max-width:860px}
+.jfcast{color:var(--sub);font-size:14.5px;margin-top:10px;line-height:1.55}
+.jfbtns{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;align-items:center}
+.jfbtns .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:14px 28px;font-size:16.5px;font-weight:700;min-height:56px}
+.jfbtns .btn{min-height:52px}
+.jfbtns select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:11px 12px;min-height:52px;max-width:250px}
+.jfbtns label{color:var(--sub);font-size:14px}
+.eplist{display:flex;flex-direction:column;gap:10px;margin-top:6px}
+.eprow{display:flex;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;align-items:flex-start}
+.eprow:active{transform:scale(.995)}
+.eprow .ethumb{position:relative;flex:none;width:172px;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--surface-2)}
+.eprow .ethumb img{width:100%;height:100%;display:block;object-fit:cover}
+.eprow .enum{flex:none;font-size:19px;font-weight:700;color:var(--sub);min-width:30px;text-align:right;padding-top:2px}
+.eprow .ebody{flex:1;min-width:0}
+.eprow .etitle{font-size:16.5px;font-weight:600}
+.eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px}
+.eprow .emeta{color:var(--sub);font-size:13.5px;margin-top:5px}
+.eprow .tick{flex:none;color:#69d58a;font-size:19px;padding-top:2px}
 .pcard .ptitle{font-size:14.5px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pcard .psub{color:var(--sub);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .progbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
@@ -248,11 +280,44 @@ main{padding:14px 18px 30px}
         <span class="sp"></span>
         <button class="chip" id="jfDisconnect">Disconnect</button>
       </div>
+      <div class="jfsearch">
+        <input id="jfSearchQ" type="text" placeholder="Search your library…" autocomplete="off">
+        <button class="bigbtn" id="jfSearchBtn">Search</button>
+      </div>
       <div id="jfShelves"></div>
       <div class="chips" id="jfLibChips" style="padding-left:0;padding-right:0"></div>
+      <div class="jfsort" id="jfSortRow" hidden>
+        <label for="jfSort">Sort</label>
+        <select id="jfSort">
+          <option value="added">Recently added</option>
+          <option value="name">Name</option>
+          <option value="year">Year</option>
+        </select>
+        <span id="jfSortNote"></span>
+      </div>
       <div class="statusline" id="jfStatus"></div>
       <div class="jfgrid" id="jfGrid"></div>
     </div>
+  </div>
+</div>
+
+<div id="jfDetail" hidden>
+  <div class="jfwrap">
+    <button class="backbtn" id="jfDetailBack">&#8592; Back</button>
+    <div class="jfhero" id="jfDetailHero">
+      <img id="jfDetailBackdrop" alt="">
+      <div class="shade"></div>
+      <div class="cap">
+        <div class="t" id="jfDetailTitle">—</div>
+        <div class="m" id="jfDetailSub"></div>
+      </div>
+    </div>
+    <div class="jfmeta" id="jfDetailMeta"></div>
+    <div class="jfoverview" id="jfDetailOverview"></div>
+    <div class="jfcast" id="jfDetailCast"></div>
+    <div class="jfbtns" id="jfDetailBtns"></div>
+    <div id="jfSeriesBox"></div>
+    <div id="jfSimilarBox"></div>
   </div>
 </div>
 
@@ -278,6 +343,7 @@ main{padding:14px 18px 30px}
       <input type="range" id="vol" min="0" max="100" value="100">
       <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
       <select id="ccLang" aria-label="Caption language" hidden></select>
+      <select id="audioSel" aria-label="Audio track" hidden></select>
       <select id="qualityWatch" aria-label="Quality">
         <option value="360">360p</option>
         <option value="480">480p</option>
@@ -543,6 +609,7 @@ main{padding:14px 18px 30px}
     if ($('homeView').style.display !== 'none') homeScroll = window.scrollY || 0;
     $('homeView').style.display = 'none';
     $('jfView').style.display = 'none';
+    $('jfDetail').style.display = 'none';
     $('tabBar').style.display = 'none';
     $('channelView').style.display = 'none';
     $('watchView').style.display = 'block';
@@ -553,12 +620,21 @@ main{padding:14px 18px 30px}
     $('watchView').style.display = 'none';
     $('channelView').style.display = 'none';
     $('tabBar').style.display = '';
-    // Back lands on whichever tab is active.
+    // Back lands on whichever tab is active — and on the Jellyfin
+    // detail page when one is open, so Play -> Back returns to the
+    // title you were reading about.
     if (typeof curTab !== 'undefined' && curTab === 'jellyfin') {
       $('homeView').style.display = 'none';
-      $('jfView').style.display = 'block';
+      if (typeof jfDetailId !== 'undefined' && jfDetailId) {
+        $('jfView').style.display = 'none';
+        $('jfDetail').style.display = 'block';
+      } else {
+        $('jfDetail').style.display = 'none';
+        $('jfView').style.display = 'block';
+      }
     } else {
       $('jfView').style.display = 'none';
+      $('jfDetail').style.display = 'none';
       $('homeView').style.display = 'block';
     }
     var y = homeScroll;
@@ -572,6 +648,7 @@ main{padding:14px 18px 30px}
     channelReturn = fromWatch ? 'watch' : 'home';
     $('homeView').style.display = 'none';
     $('jfView').style.display = 'none';
+    $('jfDetail').style.display = 'none';
     $('tabBar').style.display = 'none';
     $('watchView').style.display = 'none';
     $('channelView').style.display = 'block';
@@ -771,7 +848,7 @@ main{padding:14px 18px 30px}
     $('npState').textContent = 'Starting…';
     setBufferingUI(true, 'Buffering…');
     var url = it.provider === 'jellyfin'
-      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id))
+      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : ''))
       : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('quality').value);
     fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (info) {
       if (token !== playSeq) return;
@@ -782,6 +859,26 @@ main{padding:14px 18px 30px}
       }
       if (typeof info.duration === 'number' && info.duration > 0) durationSec = info.duration;
       wcInfo = info;
+      if (it.provider === 'jellyfin' && info.streams) {
+        // Present Jellyfin's own audio/subtitle streams in the watch
+        // controls: audio as a track picker (switching re-asks for
+        // stream-info with the chosen index), subtitles through the
+        // same CC machinery YouTube uses (cues come from the
+        // subtitle endpoint as normalized JSON).
+        setupAudioPicker(it, info);
+        var subs = info.streams.subtitles || [];
+        if (subs.length && info.streams.mediaSourceId) {
+          info.captions = subs.map(function (s) {
+            return {
+              lang: s.lang || ('track' + s.index), name: s.title, auto: false, key: 'jf' + s.index,
+              url: jfQ('/api/v2/jellyfin/subtitle?id=' + encodeURIComponent(it.id) +
+                '&ms=' + encodeURIComponent(info.streams.mediaSourceId) + '&index=' + s.index),
+              jfIndex: s.index,
+            };
+          });
+          if (it.jfSubIndex != null) ccForceKey = 'jf' + it.jfSubIndex;
+        }
+      }
       setupCaptions(info);
       if (it.provider === 'jellyfin') jfProgressStart(it.id, info.playSessionId);
       // The canvas takes the stream's real dimensions on this engine.
@@ -870,14 +967,48 @@ main{padding:14px 18px 30px}
     if (wcUiTimer) { clearInterval(wcUiTimer); wcUiTimer = null; }
     if (wcPlayer) { try { wcPlayer.destroy(); } catch (e) {} wcPlayer = null; }
     wcActive = false; wcInfo = null; wcFirstFrame = false;
+    var as = $('audioSel');
+    if (as) { as.hidden = true; as.innerHTML = ''; as.onchange = null; }
     resetCaptions();
+  }
+
+  // Audio track picker (Jellyfin): shown when the item has more
+  // than one audio stream. Switching restarts the stream at the
+  // current position with the chosen stream index — Jellyfin picks
+  // the audio at PlaybackInfo time, so there is no mid-stream swap.
+  function setupAudioPicker(it, info) {
+    var sel = $('audioSel');
+    sel.innerHTML = '';
+    var auds = (info.streams && info.streams.audio) || [];
+    if (auds.length < 2) { sel.hidden = true; return; }
+    auds.forEach(function (a) {
+      var o = document.createElement('option');
+      o.value = a.index;
+      o.textContent = 'Audio: ' + a.title;
+      sel.appendChild(o);
+    });
+    var curIdx = it.jfAudioIndex != null ? it.jfAudioIndex
+      : (auds.filter(function (a) { return a.isDefault; })[0] || auds[0]).index;
+    sel.value = String(curIdx);
+    sel.hidden = false;
+    sel.onchange = function () {
+      var pos = currentPosition();
+      var nit = Object.assign({}, cur, { jfAudioIndex: parseInt(sel.value, 10) });
+      // Remember the subtitle choice across the restart too.
+      var ccSel = $('ccLang');
+      if (wcInfo && wcInfo.captions && ccSel && ccEnabled) {
+        var tr = wcInfo.captions.filter(function (t) { return ccTrackKey(t) === ccSel.value; })[0];
+        if (tr && tr.jfIndex != null) nit.jfSubIndex = tr.jfIndex;
+      }
+      startPlayback(nit, pos);
+    };
   }
 
   // ---- Closed captions (YouTube) -------------------------------------
   // The server lists caption tracks in stream-info and normalizes the
   // chosen track to plain cues; the client just renders the active cue
   // over the canvas, driven by the player's clock.
-  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0;
+  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null;
 
   function cueAt(cues, t) {
     if (!cues || !cues.length) return null;
@@ -897,7 +1028,7 @@ main{padding:14px 18px 30px}
   function ccSavePref(v) {
     try { if (v) localStorage.setItem('teslaCC', v); else localStorage.removeItem('teslaCC'); } catch (e) {}
   }
-  function ccTrackKey(tr) { return tr.lang + '|' + (tr.auto ? 'auto' : 'manual'); }
+  function ccTrackKey(tr) { return tr.key || (tr.lang + '|' + (tr.auto ? 'auto' : 'manual')); }
 
   function setupCaptions(info) {
     var tracks = (info && info.captions) || [];
@@ -914,16 +1045,31 @@ main{padding:14px 18px 30px}
       o.dataset.url = tr.url;
       sel.appendChild(o);
     });
-    // Restore the remembered choice when this video has that track.
-    var pref = ccPref();
-    if (pref && pref !== 'off') {
-      var want = tracks.filter(function (tr) { return ccTrackKey(tr) === pref; })[0];
-      if (want) {
-        sel.value = pref;
-        ccEnabled = true;
-        btn.setAttribute('aria-pressed', 'true');
-        sel.hidden = false;
-        loadCues(want);
+    // An explicit per-play choice (e.g. the subtitle picked on a
+    // Jellyfin detail page) wins over the remembered preference.
+    var forced = null;
+    if (ccForceKey) {
+      forced = tracks.filter(function (tr) { return ccTrackKey(tr) === ccForceKey; })[0] || null;
+      ccForceKey = null;
+    }
+    if (forced) {
+      sel.value = ccTrackKey(forced);
+      ccEnabled = true;
+      btn.setAttribute('aria-pressed', 'true');
+      sel.hidden = false;
+      loadCues(forced);
+    } else {
+      // Restore the remembered choice when this video has that track.
+      var pref = ccPref();
+      if (pref && pref !== 'off') {
+        var want = tracks.filter(function (tr) { return ccTrackKey(tr) === pref; })[0];
+        if (want) {
+          sel.value = pref;
+          ccEnabled = true;
+          btn.setAttribute('aria-pressed', 'true');
+          sel.hidden = false;
+          loadCues(want);
+        }
       }
     }
     updateCcOverlay();
@@ -1374,12 +1520,15 @@ main{padding:14px 18px 30px}
     d.appendChild(tt);
     var sub = jfMetaLine(it);
     if (sub) { var ps = document.createElement('div'); ps.className = 'psub'; ps.textContent = sub; d.appendChild(ps); }
-    d.onclick = function () {
-      // Start at the item's resume point when it has one.
-      var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
-      startPlayback({ provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined }, startAt);
-    };
+    d.onclick = function () { jfOpenDetail(it.id); };
     return d;
+  }
+  // Play a Jellyfin item at its resume point when it has one.
+  function jfPlayItem(it, extra) {
+    var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
+    var play = { provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined };
+    if (extra) Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
+    startPlayback(play, startAt);
   }
   function jfTabShown() {
     if (jfSess) { $('jfConnect').hidden = true; $('jfHome').hidden = false; jfLoadHome(); }
@@ -1400,13 +1549,15 @@ main{padding:14px 18px 30px}
     $('jfDisconnect').style.display = jfSess.env ? 'none' : '';
     var shelves = $('jfShelves');
     shelves.innerHTML = '';
-    fetch(withKey(jfQ('/api/v2/jellyfin/resume'))).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d || !d.ok || !d.items || !d.items.length) return;
-      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Continue watching';
-      var row = document.createElement('div'); row.className = 'shelf';
-      d.items.forEach(function (it) { row.appendChild(jfPosterCard(it, true)); });
-      shelves.appendChild(h); shelves.appendChild(row);
-    }).catch(function () {});
+    [['/api/v2/jellyfin/resume', 'Continue watching'], ['/api/v2/jellyfin/nextup', 'Next up']].forEach(function (pair) {
+      fetch(withKey(jfQ(pair[0]))).then(function (r) { return r.json(); }).then(function (d) {
+        if (!d || !d.ok || !d.items || !d.items.length) return;
+        var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = pair[1];
+        var row = document.createElement('div'); row.className = 'shelf';
+        d.items.forEach(function (it) { row.appendChild(jfPosterCard(it, true)); });
+        shelves.appendChild(h); shelves.appendChild(row);
+      }).catch(function () {});
+    });
     var chips = $('jfLibChips');
     chips.innerHTML = '';
     fetch(withKey(jfQ('/api/v2/jellyfin/libraries'))).then(function (r) { return r.json(); }).then(function (d) {
@@ -1418,23 +1569,267 @@ main{padding:14px 18px 30px}
         b.onclick = function () {
           chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
           b.classList.add('active');
+          jfLib = lib;
           jfLoadLibrary(lib);
         };
         chips.appendChild(b);
       });
-      if (d.libraries.length) jfLoadLibrary(d.libraries[0]);
+      if (d.libraries.length) { jfLib = d.libraries[0]; jfLoadLibrary(jfLib); }
       else $('jfStatus').textContent = 'No libraries on this server.';
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
+  var jfLib = null;
   function jfLoadLibrary(lib) {
     var grid = $('jfGrid');
     grid.innerHTML = '';
     $('jfStatus').textContent = lib.name + '…';
-    fetch(withKey(jfQ('/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id)))).then(function (r) { return r.json(); }).then(function (d) {
+    $('jfSortRow').hidden = false;
+    // A TV library browses as series, a movie library as movies —
+    // the shapes real clients open with.
+    var kind = lib.type === 'tvshows' ? 'series' : lib.type === 'movies' ? 'movies' : '';
+    var sort = $('jfSort').value || 'added';
+    var url = '/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id) + '&sort=' + encodeURIComponent(sort) +
+      (kind ? '&kind=' + kind : '');
+    fetch(withKey(jfQ(url))).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load ' + lib.name + '.'; return; }
-      $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing playable in ' + lib.name + ' yet.');
+      $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing in ' + lib.name + ' yet.');
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+  }
+  $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
+  function jfDoSearch() {
+    var q = $('jfSearchQ').value.trim();
+    if (!q) return;
+    var grid = $('jfGrid');
+    grid.innerHTML = '';
+    $('jfSortRow').hidden = true;
+    $('jfStatus').textContent = 'Searching for "' + q + '"…';
+    fetch(withKey(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) { $('jfStatus').textContent = 'Search failed.'; return; }
+      $('jfStatus').textContent = d.items.length ? (d.items.length + ' result' + (d.items.length === 1 ? '' : 's') + ' for "' + q + '"') : ('Nothing found for "' + q + '".');
+      d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
+    }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+  }
+  $('jfSearchBtn').onclick = jfDoSearch;
+  $('jfSearchQ').onkeydown = function (e) { if (e.key === 'Enter') jfDoSearch(); };
+
+  // ---- Jellyfin detail page -----------------------------------------
+  // One page per title: hero art, bio, cast, play/resume with the
+  // server's own progress, watched/favourite toggles, audio and
+  // subtitle pickers, seasons + episodes for series, and a
+  // More Like This row. Opened from every Jellyfin card.
+  var jfDetailId = null;
+  function jfImgUrl(id, type, tag, maxW) {
+    if (!tag) return '';
+    return withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW));
+  }
+  function jfOpenDetail(id) {
+    jfDetailId = id;
+    $('jfView').style.display = 'none';
+    $('jfDetail').style.display = 'block';
+    $('jfDetailTitle').textContent = 'Loading…';
+    $('jfDetailSub').textContent = '';
+    $('jfDetailMeta').textContent = '';
+    $('jfDetailOverview').textContent = '';
+    $('jfDetailCast').textContent = '';
+    $('jfDetailBtns').innerHTML = '';
+    $('jfSeriesBox').innerHTML = '';
+    $('jfSimilarBox').innerHTML = '';
+    $('jfDetailBackdrop').removeAttribute('src');
+    window.scrollTo(0, 0);
+    fetch(withKey(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== id || !d || !d.ok) { if (!d || !d.ok) $('jfDetailTitle').textContent = 'Could not load this title.'; return; }
+      jfRenderDetail(d.item);
+    }).catch(function () { $('jfDetailTitle').textContent = 'Jellyfin unreachable.'; });
+  }
+  $('jfDetailBack').onclick = function () {
+    jfDetailId = null;
+    $('jfDetail').style.display = 'none';
+    $('jfView').style.display = 'block';
+  };
+  function jfRenderDetail(it) {
+    $('jfDetailTitle').textContent = it.title;
+    var subBits = [];
+    if (it.type === 'Episode' && it.series) subBits.push(it.series + (it.season != null ? ' · S' + it.season : '') + (it.episode != null ? ' E' + it.episode : ''));
+    if (it.type === 'Series' && it.recursiveChildCount) subBits.push(it.recursiveChildCount + ' episodes');
+    $('jfDetailSub').textContent = subBits.join(' · ');
+    var bd = $('jfDetailBackdrop');
+    var bdUrl = jfImgUrl(it.id, 'Backdrop', it.backdropTag, 1280) || jfImgUrl(it.id, 'Primary', it.imageTag, 1280);
+    if (bdUrl) bd.src = bdUrl; else bd.removeAttribute('src');
+    var meta = [];
+    if (it.year) meta.push('<b>' + it.year + '</b>');
+    if (it.officialRating) meta.push(it.officialRating);
+    if (it.rating) meta.push('★ ' + it.rating.toFixed(1));
+    if (it.duration) meta.push(fmtDur(it.duration));
+    if (it.genres && it.genres.length) meta.push(it.genres.join(' · '));
+    if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) meta.push('<b>' + it.playedPct + '% watched</b>');
+    if (it.played) meta.push('<b>Watched</b>');
+    $('jfDetailMeta').innerHTML = meta.join(' &nbsp;·&nbsp; ');
+    $('jfDetailOverview').textContent = it.overview || '';
+    $('jfDetailCast').innerHTML = (it.cast && it.cast.length)
+      ? '<b style="color:var(--text)">Cast</b><br>' + it.cast.map(function (c) {
+          return c.name + (c.role ? ' <span style="opacity:.75">as ' + c.role + '</span>' : '');
+        }).join('<br>')
+      : '';
+    // Controls
+    var btns = $('jfDetailBtns');
+    btns.innerHTML = '';
+    var playable = it.type !== 'Series';
+    var audioSel = null, subSel = null;
+    if (playable) {
+      var playBtn = document.createElement('button');
+      playBtn.className = 'bigbtn';
+      var resumable = it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30;
+      playBtn.textContent = resumable ? ('▶ Resume ' + fmtDur(it.resumeSec)) : '▶ Play';
+      playBtn.onclick = function () {
+        var extra = {};
+        if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
+        if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
+        jfPlayItem(it, extra);
+      };
+      btns.appendChild(playBtn);
+      if (resumable) {
+        var fromStart = document.createElement('button');
+        fromStart.className = 'btn';
+        fromStart.textContent = 'Play from start';
+        fromStart.onclick = function () {
+          var extra = {};
+          if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
+          if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
+          var play = { provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined };
+          Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
+          startPlayback(play, 0);
+        };
+        btns.appendChild(fromStart);
+      }
+      var streams = it.streams || { audio: [], subtitles: [] };
+      if (streams.audio.length > 1) {
+        var al = document.createElement('label'); al.textContent = 'Audio'; btns.appendChild(al);
+        audioSel = document.createElement('select');
+        streams.audio.forEach(function (a) {
+          var o = document.createElement('option');
+          o.value = a.index; o.textContent = a.title;
+          if (a.isDefault) o.selected = true;
+          audioSel.appendChild(o);
+        });
+        btns.appendChild(audioSel);
+      }
+      if (streams.subtitles.length) {
+        var sl = document.createElement('label'); sl.textContent = 'Subtitles'; btns.appendChild(sl);
+        subSel = document.createElement('select');
+        var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
+        subSel.appendChild(none);
+        streams.subtitles.forEach(function (s) {
+          var o = document.createElement('option');
+          o.value = s.index; o.textContent = s.title;
+          subSel.appendChild(o);
+        });
+        btns.appendChild(subSel);
+      }
+    }
+    var watchedBtn = document.createElement('button');
+    watchedBtn.className = 'btn';
+    watchedBtn.textContent = it.played ? '✓ Watched' : 'Mark watched';
+    watchedBtn.onclick = function () {
+      var next = !it.played;
+      fetch(withKey('/api/v2/jellyfin/played'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } watchedBtn.textContent = next ? '✓ Watched' : 'Mark watched'; jfRenderDetail(it); }
+      }).catch(function () {});
+    };
+    btns.appendChild(watchedBtn);
+    var favBtn = document.createElement('button');
+    favBtn.className = 'btn';
+    favBtn.textContent = it.favourite ? '♥ Favourite' : '♡ Favourite';
+    favBtn.onclick = function () {
+      var next = !it.favourite;
+      fetch(withKey('/api/v2/jellyfin/favourite'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.ok) { it.favourite = next; favBtn.textContent = next ? '♥ Favourite' : '♡ Favourite'; }
+      }).catch(function () {});
+    };
+    btns.appendChild(favBtn);
+    if (it.type === 'Series') jfRenderSeries(it);
+    else if (it.type === 'Episode' && it.seriesId) {
+      var goBtn = document.createElement('button');
+      goBtn.className = 'btn';
+      goBtn.textContent = 'Go to series';
+      goBtn.onclick = function () { jfOpenDetail(it.seriesId); };
+      btns.appendChild(goBtn);
+    }
+    // More Like This
+    fetch(withKey(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(it.id)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== it.id || !d || !d.ok || !d.items || !d.items.length) return;
+      var box = $('jfSimilarBox');
+      box.innerHTML = '';
+      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'More like this';
+      var row = document.createElement('div'); row.className = 'shelf';
+      d.items.forEach(function (sit) { row.appendChild(jfPosterCard(sit, false)); });
+      box.appendChild(h); box.appendChild(row);
+    }).catch(function () {});
+  }
+  function jfRenderSeries(it) {
+    var box = $('jfSeriesBox');
+    box.innerHTML = '';
+    fetch(withKey(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(it.id)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== it.id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
+      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
+      box.appendChild(h);
+      var chips = document.createElement('div'); chips.className = 'chips'; chips.style.padding = '0';
+      box.appendChild(chips);
+      var list = document.createElement('div'); list.className = 'eplist';
+      box.appendChild(list);
+      d.seasons.forEach(function (s, i) {
+        var b = document.createElement('button');
+        b.className = 'chip' + (i === 0 ? ' active' : '');
+        b.textContent = s.title + (s.childCount ? ' (' + s.childCount + ')' : '');
+        b.onclick = function () {
+          chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
+          b.classList.add('active');
+          jfLoadEpisodes(it, s.id, list);
+        };
+        chips.appendChild(b);
+      });
+      jfLoadEpisodes(it, d.seasons[0].id, list);
+    }).catch(function () {});
+  }
+  function jfLoadEpisodes(series, seasonId, list) {
+    list.innerHTML = '';
+    fetch(withKey(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(series.id) + '&season=' + encodeURIComponent(seasonId))))
+      .then(function (r) { return r.json(); }).then(function (d) {
+        if (!d || !d.ok) return;
+        d.episodes.forEach(function (ep) {
+          var row = document.createElement('div'); row.className = 'eprow';
+          var num = document.createElement('div'); num.className = 'enum';
+          num.textContent = ep.episode != null ? ep.episode : '';
+          row.appendChild(num);
+          var th = document.createElement('div'); th.className = 'ethumb';
+          var tUrl = jfImgUrl(ep.id, 'Primary', ep.imageTag, 400);
+          if (tUrl) { var im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = tUrl; th.appendChild(im); }
+          if (ep.playedPct != null && ep.playedPct > 0 && ep.playedPct < 100) {
+            var pb = document.createElement('div'); pb.className = 'progbar';
+            var fill = document.createElement('i'); fill.style.width = ep.playedPct + '%';
+            pb.appendChild(fill); th.appendChild(pb);
+          }
+          row.appendChild(th);
+          var body = document.createElement('div'); body.className = 'ebody';
+          var tt = document.createElement('div'); tt.className = 'etitle'; tt.textContent = ep.title;
+          body.appendChild(tt);
+          if (ep.overview) { var ov = document.createElement('div'); ov.className = 'eover'; ov.textContent = ep.overview; body.appendChild(ov); }
+          var em = document.createElement('div'); em.className = 'emeta';
+          em.textContent = [ep.duration ? fmtDur(ep.duration) : null,
+            ep.resumeSec ? 'Resume ' + fmtDur(ep.resumeSec) : null].filter(Boolean).join(' · ');
+          body.appendChild(em);
+          row.appendChild(body);
+          if (ep.played) { var tick = document.createElement('div'); tick.className = 'tick'; tick.textContent = '✓'; row.appendChild(tick); }
+          row.onclick = function () { jfPlayItem(ep); };
+          list.appendChild(row);
+        });
+      }).catch(function () {});
   }
   $('jfConnectBtn').onclick = function () {
     var url = $('jfUrl').value.trim(), user = $('jfUser').value.trim(), pass = $('jfPass').value;

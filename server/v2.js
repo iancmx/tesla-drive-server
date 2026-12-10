@@ -635,11 +635,20 @@ function registerV2(app, { ytDlp }) {
     const library = String(req.query.library || '');
     if (!library) return res.status(400).json({ ok: false, error: 'library required' });
     try {
+      // kind picks the browse shape: a TV library browses as series,
+      // a movie library as movies; the home grid keeps the mixed
+      // latest-added view it has always used.
+      const kind = String(req.query.kind || '');
+      const types = kind === 'series' ? 'Series' : kind === 'movies' ? 'Movie' : 'Movie,Episode,Video';
+      const sort = String(req.query.sort || 'added');
+      const sortBy = sort === 'name' ? ['SortName', 'Ascending'] : sort === 'year' ? ['ProductionYear', 'Descending'] : ['DateCreated', 'Descending'];
+      const limit = Math.min(200, Math.max(12, parseInt(req.query.limit, 10) || 100));
+      const start = Math.max(0, parseInt(req.query.start, 10) || 0);
       const q = new URLSearchParams({
         ParentId: library, Recursive: 'true',
-        IncludeItemTypes: 'Movie,Episode,Video',
-        Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber',
-        SortBy: 'DateCreated', SortOrder: 'Descending', Limit: '100',
+        IncludeItemTypes: types,
+        Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber,ChildCount,RecursiveChildCount',
+        SortBy: sortBy[0], SortOrder: sortBy[1], Limit: String(limit), StartIndex: String(start),
       });
       if (req.query.q) q.set('SearchTerm', String(req.query.q));
       const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
@@ -675,9 +684,14 @@ function registerV2(app, { ytDlp }) {
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    const audioIdx = parseInt(req.query.audio, 10);
     try {
       const body = {
         UserId: client.userId, StartTimeTicks: 0, IsPlayback: true, AutoOpenLiveStream: true,
+        // Audio track choice is a PlaybackInfo parameter; subtitles
+        // are delivered separately as WebVTT (see the subtitle
+        // endpoint) so they never force a burn-in transcode.
+        ...(Number.isInteger(audioIdx) ? { AudioStreamIndex: audioIdx } : {}),
         DeviceProfile: {
           Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
           DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
@@ -717,6 +731,7 @@ function registerV2(app, { ytDlp }) {
           url: '/api/v2/media/' + tok,
         }],
         heights: vStream.Height ? [vStream.Height] : [],
+        streams: mapJfStreams(ms),
       });
     } catch (e) {
       console.error('[v2] jellyfin stream-info failed: ' + e.message);
@@ -750,6 +765,226 @@ function registerV2(app, { ytDlp }) {
     } catch (e) {
       res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 120) });
     }
+  });
+
+  // ---- Jellyfin: detail, series, discovery, user data ---------------
+  // The endpoints a full client needs beyond the home shelves:
+  // item detail (bio/cast/streams), seasons + episodes, Next Up,
+  // library-wide search, similar titles, watched/favourite marking,
+  // and external subtitle delivery for the player's CC overlay.
+  async function jfCall(client, method, pathname) {
+    const { up } = await openUpstream(client.baseUrl + pathname, {
+      method, headers: { 'X-Emby-Token': client.token },
+    });
+    await new Promise((resolve, reject) => { up.on('data', () => {}); up.on('end', resolve); up.on('error', reject); });
+    if (up.statusCode < 200 || up.statusCode >= 300) throw new Error('jellyfin ' + method + ' ' + pathname.split('?')[0] + ' -> ' + up.statusCode);
+  }
+  function mapJfStreams(ms) {
+    const streams = (ms && ms.MediaStreams) || [];
+    return {
+      mediaSourceId: ms ? ms.Id : null,
+      audio: streams.filter((s) => s.Type === 'Audio').map((s) => ({
+        index: s.Index, lang: s.Language || '', codec: s.Codec || '', channels: s.Channels || null,
+        title: s.DisplayTitle || s.Language || ('Audio ' + s.Index), isDefault: !!s.IsDefault,
+      })),
+      subtitles: streams.filter((s) => s.Type === 'Subtitle').map((s) => ({
+        index: s.Index, lang: s.Language || '', codec: s.Codec || '',
+        title: s.DisplayTitle || s.Language || ('Subtitle ' + s.Index),
+        isDefault: !!s.IsDefault, isForced: !!s.IsForced, external: !!s.IsExternal,
+      })),
+    };
+  }
+  function mapJfDetail(it) {
+    const ud = it.UserData || {};
+    const base = mapJfItem(it);
+    base.overview = it.Overview || '';
+    base.genres = it.Genres || [];
+    base.rating = it.CommunityRating || null;
+    base.officialRating = it.OfficialRating || null;
+    base.favourite = !!ud.IsFavorite;
+    base.cast = (it.People || []).filter((p) => p.Type === 'Actor').slice(0, 12)
+      .map((p) => ({ name: p.Name, role: p.Role || '' }));
+    base.seriesId = it.SeriesId || null;
+    base.seasonId = it.SeasonId || null;
+    base.childCount = it.ChildCount != null ? it.ChildCount : null;
+    base.recursiveChildCount = it.RecursiveChildCount != null ? it.RecursiveChildCount : null;
+    base.streams = mapJfStreams((it.MediaSources || [])[0]);
+    return base;
+  }
+  const jfErr = (res) => (e) => {
+    console.error('[v2] jellyfin failed: ' + e.message);
+    res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+  };
+
+  app.get('/api/v2/jellyfin/item', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      const it = await jfGet(client, '/Users/' + client.userId + '/Items/' + encodeURIComponent(id));
+      res.json({ ok: true, item: mapJfDetail(it) });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.get('/api/v2/jellyfin/seasons', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      const r = await jfGet(client, '/Shows/' + encodeURIComponent(id) + '/Seasons?UserId=' + client.userId);
+      res.json({
+        ok: true,
+        seasons: (r.Items || []).map((s) => ({
+          id: s.Id, title: s.Name, index: s.IndexNumber != null ? s.IndexNumber : null,
+          childCount: s.ChildCount != null ? s.ChildCount : null,
+          imageTag: (s.ImageTags && s.ImageTags.Primary) || null,
+        })),
+      });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.get('/api/v2/jellyfin/episodes', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    const season = String(req.query.season || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      const q = new URLSearchParams({ UserId: client.userId, Fields: 'Overview,RunTimeTicks', Limit: '300' });
+      if (season) q.set('SeasonId', season);
+      const r = await jfGet(client, '/Shows/' + encodeURIComponent(id) + '/Episodes?' + q.toString());
+      res.json({
+        ok: true,
+        episodes: (r.Items || []).map((ep) => {
+          const m = mapJfItem(ep);
+          m.overview = ep.Overview || '';
+          m.seasonId = ep.SeasonId || null;
+          return m;
+        }),
+      });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.get('/api/v2/jellyfin/nextup', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    try {
+      const q = new URLSearchParams({
+        UserId: client.userId, Limit: '12',
+        Fields: 'RunTimeTicks,SeriesName,IndexNumber,ParentIndexNumber',
+      });
+      const r = await jfGet(client, '/Shows/NextUp?' + q.toString());
+      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.get('/api/v2/jellyfin/search', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const term = String(req.query.q || '').trim();
+    if (!term) return res.json({ ok: true, items: [] });
+    try {
+      const q = new URLSearchParams({
+        SearchTerm: term, Recursive: 'true',
+        IncludeItemTypes: 'Movie,Series,Episode',
+        Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber',
+        Limit: '48',
+      });
+      const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
+      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.get('/api/v2/jellyfin/similar', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      const q = new URLSearchParams({
+        UserId: client.userId, Limit: '12',
+        Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber',
+      });
+      const r = await jfGet(client, '/Items/' + encodeURIComponent(id) + '/Similar?' + q.toString());
+      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.post('/api/v2/jellyfin/played', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String((req.body && req.body.id) || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      await jfCall(client, req.body.played ? 'POST' : 'DELETE',
+        '/Users/' + client.userId + '/PlayedItems/' + encodeURIComponent(id));
+      res.json({ ok: true, played: !!req.body.played });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  app.post('/api/v2/jellyfin/favourite', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String((req.body && req.body.id) || '');
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    try {
+      await jfCall(client, req.body.favourite ? 'POST' : 'DELETE',
+        '/Users/' + client.userId + '/FavoriteItems/' + encodeURIComponent(id));
+      res.json({ ok: true, favourite: !!req.body.favourite });
+    } catch (e) { jfErr(res)(e); }
+  });
+
+  // External subtitle delivery for the player's CC overlay: Jellyfin
+  // serves any subtitle stream (embedded ones are extracted) as
+  // WebVTT at this route; we normalize it to the same cue JSON the
+  // YouTube captions endpoint returns.
+  function parseVttCues(text) {
+    const cues = [];
+    const blocks = String(text).replace(/\r\n/g, '\n').split(/\n\n+/);
+    const ts = (s) => {
+      const m = /(\d+):(\d{2}):(\d{2})[.,](\d{3})/.exec(s) || /(\d+):(\d{2})[.,](\d{3})/.exec(s);
+      if (!m) return null;
+      return m.length === 5
+        ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000
+        : (+m[1]) * 60 + (+m[2]) + (+m[3]) / 1000;
+    };
+    for (const b of blocks) {
+      const arrow = b.indexOf('-->');
+      if (arrow < 0) continue;
+      const lineStart = b.lastIndexOf('\n', arrow) + 1;
+      const lineEnd = b.indexOf('\n', arrow);
+      const timing = b.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
+      const parts = timing.split('-->');
+      const start = ts(parts[0].trim());
+      const end = ts((parts[1] || '').trim().split(/\s+/)[0]);
+      if (start == null || end == null) continue;
+      const body = b.slice(lineEnd < 0 ? b.length : lineEnd + 1)
+        .replace(/<[^>]+>/g, '').trim();
+      if (body) cues.push({ start, dur: Math.max(0.1, end - start), text: body });
+    }
+    return cues;
+  }
+  const jfCueCache = new Map();
+  app.get('/api/v2/jellyfin/subtitle', async (req, res) => {
+    const client = await getJfClient(req).catch(() => null);
+    if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
+    const id = String(req.query.id || '');
+    const ms = String(req.query.ms || '');
+    const index = String(req.query.index || '');
+    if (!id || !ms || !/^\d+$/.test(index)) return res.status(400).json({ ok: false, error: 'id, ms and index required' });
+    const cacheKey = id + '|' + ms + '|' + index;
+    try {
+      if (!jfCueCache.has(cacheKey)) {
+        const url = client.baseUrl + '/Videos/' + encodeURIComponent(id) + '/' + encodeURIComponent(ms) +
+          '/Subtitles/' + index + '/Stream.vtt?api_key=' + encodeURIComponent(client.keyForUrl || client.token);
+        const text = await fetchText(url);
+        jfCueCache.set(cacheKey, parseVttCues(text));
+        if (jfCueCache.size > 24) jfCueCache.delete(jfCueCache.keys().next().value);
+      }
+      res.json({ ok: true, cues: jfCueCache.get(cacheKey) });
+    } catch (e) { jfErr(res)(e); }
   });
 
   // ---- YouTube sign-in (OAuth device flow) --------------------------

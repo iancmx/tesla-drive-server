@@ -213,7 +213,15 @@ if (ACCESS_TOKEN) {
   });
 }
 
-app.use(express.static(PUBLIC_DIR));
+// Client assets must never be served stale: a cached player script
+// once survived three deploys (the HTML updated, the JS did not),
+// which made a fixed player look broken. no-cache forces revalidation
+// on every load; the ETag keeps that a cheap 304 when nothing changed.
+app.use(express.static(PUBLIC_DIR, {
+  setHeaders(res, filePath) {
+    if (/\.(js|html)$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
 
 // ---- Probe report receiver (as in the original repo) ----------------------
 app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {

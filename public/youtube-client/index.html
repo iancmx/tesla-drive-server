@@ -187,6 +187,26 @@ main{padding:14px 18px 30px}
 .eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px}
 .eprow .emeta{color:var(--sub);font-size:13.5px;margin-top:5px}
 .eprow .tick{flex:none;color:#69d58a;font-size:19px;padding-top:2px}
+#vDetails{margin-top:20px;max-width:980px}
+.vstats{color:var(--sub);font-size:15px}
+.vstats b{color:var(--text);font-weight:600}
+.vchapters{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.vchapters:empty{display:none}
+.vdescbox{margin-top:14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.vdesc{font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:118px;overflow:hidden}
+.vdesc.open{max-height:none}
+.vdescbox .btn{margin-top:10px}
+.vcbox{margin-top:22px}
+.vchead{font-size:19px;font-weight:700;margin-bottom:12px}
+.vcnote{color:var(--sub);font-size:14.5px}
+.vcomment{display:flex;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.vcomment .vav{flex:none;width:40px;height:40px;border-radius:50%;background:var(--surface-2);overflow:hidden}
+.vcomment .vav img{width:100%;height:100%;display:block;object-fit:cover}
+.vcomment .vbody{flex:1;min-width:0}
+.vcomment .vmeta{color:var(--sub);font-size:13.5px}
+.vcomment .vmeta b{color:var(--text);font-weight:600;font-size:14px}
+.vcomment .vtext{font-size:15px;line-height:1.55;margin-top:3px;white-space:pre-wrap;word-break:break-word}
+.vcomment .vlikes{color:var(--sub);font-size:13.5px;margin-top:5px}
 .pcard .ptitle{font-size:14.5px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pcard .psub{color:var(--sub);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .progbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
@@ -352,6 +372,18 @@ main{padding:14px 18px 30px}
       </select>
       <span class="npstate" id="npState">Idle</span>
       <span id="npFps">0 FPS</span>
+    </div>
+    <div id="vDetails" hidden>
+      <div class="vstats" id="vStats"></div>
+      <div class="vchapters" id="vChapters"></div>
+      <div class="vdescbox">
+        <div class="vdesc" id="vDesc"></div>
+        <button class="btn btn-minor" id="vDescToggle" hidden>Show more</button>
+      </div>
+      <div class="vcbox">
+        <div class="vchead" id="vCommentsHead">Comments</div>
+        <div id="vComments"><div class="vcnote">Loading comments…</div></div>
+      </div>
     </div>
   </main>
 </div>
@@ -804,21 +836,12 @@ main{padding:14px 18px 30px}
     $('npResume').disabled = true;
     updateSeekUI();
 
-    // If the grid item had no duration, fetch it so seeking can unlock.
-    if (durationSec == null && it.provider !== 'jellyfin') {
-      fetch(withKey('/api/info?v=' + encodeURIComponent(it.id))).then(function (r) { return r.json(); }).then(function (d) {
-        if (token !== playSeq || !d || !d.ok) return;
-        isLiveStream = !!d.isLive;
-        if (d.channelId && !curChannelId) {
-          curChannelId = d.channelId; curChannelName = d.channel || curChannelName;
-          var npCh2 = $('npChannel');
-          npCh2.className = 'watchchannel link';
-          npCh2.onclick = function () { openChannel(curChannelId, curChannelName, true); };
-        }
-        if (!isLiveStream && typeof d.duration === 'number' && d.duration > 0) durationSec = d.duration;
-        updateSeekUI();
-      }).catch(function () {});
-    }
+    // Details panel (YouTube): stats, description, chapters, and —
+    // lazily, since extraction is slow — the top comments. The same
+    // fetch also fills in duration/channel when the grid item lacked
+    // them, which is what unlocks seeking.
+    resetVideoDetails();
+    if (it.provider !== 'jellyfin') loadVideoDetails(it, token);
 
     if (isLiveStream) {
       // The modern engine is built for on-demand files with an index;
@@ -830,6 +853,107 @@ main{padding:14px 18px 30px}
       return;
     }
     startWCPlayback(it, token);
+  }
+
+  // ---- Video details panel (YouTube) --------------------------------
+  function fmtCount(n) {
+    if (n == null) return null;
+    if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
+    return String(n);
+  }
+  function resetVideoDetails() {
+    $('vDetails').hidden = true;
+    $('vStats').innerHTML = '';
+    $('vChapters').innerHTML = '';
+    $('vDesc').textContent = '';
+    $('vDesc').classList.remove('open');
+    $('vDescToggle').hidden = true;
+    $('vCommentsHead').textContent = 'Comments';
+    $('vComments').innerHTML = '<div class="vcnote">Loading comments…</div>';
+  }
+  function loadVideoDetails(it, token) {
+    fetch(withKey('/api/info?v=' + encodeURIComponent(it.id))).then(function (r) { return r.json(); }).then(function (d) {
+      if (token !== playSeq || !d || !d.ok) return;
+      isLiveStream = !!d.isLive;
+      if (d.channelId && !curChannelId) {
+        curChannelId = d.channelId; curChannelName = d.channel || curChannelName;
+        var npCh2 = $('npChannel');
+        npCh2.textContent = curChannelName;
+        npCh2.className = 'watchchannel link';
+        npCh2.onclick = function () { openChannel(curChannelId, curChannelName, true); };
+      }
+      if (!isLiveStream && typeof d.duration === 'number' && d.duration > 0 && durationSec == null) durationSec = d.duration;
+      updateSeekUI();
+      // Stats line: views · likes · date.
+      var bits = [];
+      if (d.viewCount != null) bits.push('<b>' + fmtCount(d.viewCount) + '</b> views');
+      if (d.likeCount != null) bits.push('<b>' + fmtCount(d.likeCount) + '</b> likes');
+      if (d.timestamp) bits.push(new Date(d.timestamp * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }));
+      $('vStats').innerHTML = bits.join(' &nbsp;·&nbsp; ');
+      // Chapters: chips that seek.
+      var chBox = $('vChapters');
+      chBox.innerHTML = '';
+      (d.chapters || []).forEach(function (c) {
+        var b = document.createElement('button');
+        b.className = 'chip';
+        b.textContent = fmtDur(c.start) + ' · ' + c.title;
+        b.onclick = function () { seekTo(c.start); };
+        chBox.appendChild(b);
+      });
+      // Description, collapsed with a toggle when long.
+      var desc = $('vDesc');
+      desc.textContent = d.description || '';
+      var toggle = $('vDescToggle');
+      if ((d.description || '').length > 280) {
+        toggle.hidden = false;
+        toggle.textContent = 'Show more';
+        toggle.onclick = function () {
+          var open = desc.classList.toggle('open');
+          toggle.textContent = open ? 'Show less' : 'Show more';
+        };
+      } else toggle.hidden = true;
+      $('vDetails').hidden = false;
+      if (d.commentCount != null) $('vCommentsHead').textContent = 'Comments · ' + fmtCount(d.commentCount);
+      loadComments(it, token);
+    }).catch(function () {});
+  }
+  function loadComments(it, token) {
+    fetch(withKey('/api/comments?v=' + encodeURIComponent(it.id))).then(function (r) { return r.json(); }).then(function (d) {
+      if (token !== playSeq) return;
+      var box = $('vComments');
+      if (!d || !d.ok || !d.comments || !d.comments.length) {
+        box.innerHTML = '<div class="vcnote">No comments to show — they may be turned off for this video.</div>';
+        return;
+      }
+      box.innerHTML = '';
+      d.comments.forEach(function (c) {
+        var row = document.createElement('div'); row.className = 'vcomment';
+        var av = document.createElement('div'); av.className = 'vav';
+        if (c.avatar) { var im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = c.avatar; av.appendChild(im); }
+        row.appendChild(av);
+        var body = document.createElement('div'); body.className = 'vbody';
+        var meta = document.createElement('div'); meta.className = 'vmeta';
+        var auth = document.createElement('b'); auth.textContent = c.author;
+        meta.appendChild(auth);
+        if (c.timeText) meta.appendChild(document.createTextNode(' · ' + c.timeText));
+        if (c.pinned) meta.appendChild(document.createTextNode(' · 📌 Pinned'));
+        body.appendChild(meta);
+        var tx = document.createElement('div'); tx.className = 'vtext'; tx.textContent = c.text;
+        body.appendChild(tx);
+        if (c.likeCount) {
+          var lk = document.createElement('div'); lk.className = 'vlikes';
+          lk.textContent = '👍 ' + fmtCount(c.likeCount) + (c.hearted ? ' · ❤️ by the creator' : '');
+          body.appendChild(lk);
+        }
+        row.appendChild(body);
+        box.appendChild(row);
+      });
+    }).catch(function () {
+      if (token !== playSeq) return;
+      $('vComments').innerHTML = '<div class="vcnote">Comments could not be loaded.</div>';
+    });
   }
 
   // ---- WebCodecs engine (pass-through; docs/ARCHITECTURE-V2.md) --

@@ -274,12 +274,59 @@ app.get('/api/info', async (req, res) => {
       channelId: info.channel_id || '',
       duration: (typeof info.duration === 'number') ? Math.round(info.duration) : null,
       viewCount: (typeof info.view_count === 'number') ? info.view_count : null,
+      likeCount: (typeof info.like_count === 'number') ? info.like_count : null,
+      commentCount: (typeof info.comment_count === 'number') ? info.comment_count : null,
+      timestamp: (typeof info.timestamp === 'number') ? info.timestamp : null,
+      description: String(info.description || '').slice(0, 6000),
+      chapters: (info.chapters || []).map((c) => ({
+        start: Math.round(c.start_time || 0),
+        end: (typeof c.end_time === 'number') ? Math.round(c.end_time) : null,
+        title: c.title || '',
+      })).filter((c) => c.title),
       isLive: !!info.is_live,
     });
   } catch (e) {
     console.error('[resolve] info v=' + id + ' failed: ' + (e.type || 'resolve-failed') +
       (e.stderr ? ' — ' + String(e.stderr).slice(0, 200) : ''));
     res.status(502).json({ ok: false, error: e.type || 'resolve-failed', detail: e.stderr || '' });
+  }
+});
+
+// ---- Comments --------------------------------------------------------------
+// Read-only top comments via yt-dlp's comment extraction (YouTube's
+// internal API under the hood; anonymous, no cookies — the cookie
+// split stays intact). Extraction is slow (10-20s), so results are
+// cached and the client loads them lazily after the video starts.
+const commentsCache = new Map(); // id|sort -> { at, comments }
+app.get('/api/comments', async (req, res) => {
+  const id = String(req.query.v || '');
+  if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+  const sort = req.query.sort === 'new' ? 'new' : 'top';
+  const key = id + '|' + sort;
+  const hit = commentsCache.get(key);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return res.json({ ok: true, id, sort, comments: hit.comments, cached: true });
+  try {
+    const out = await ytDlp(['-J', '--no-playlist', '--skip-download', '--no-warnings',
+      '--write-comments',
+      '--extractor-args', 'youtube:comment_sort=' + sort + ';max_comments=40,40,0,0',
+      WATCH_URL(id)], 60000, 32 * 1024 * 1024);
+    const info = JSON.parse(out);
+    const comments = (info.comments || []).map((c) => ({
+      id: c.id || '',
+      author: c.author || '',
+      avatar: c.author_thumbnail || '',
+      text: String(c.text || '').slice(0, 1200),
+      likeCount: (typeof c.like_count === 'number') ? c.like_count : null,
+      timeText: c.time_text || '',
+      pinned: !!c.is_pinned,
+      hearted: !!c.is_hearted,
+    })).filter((c) => c.text);
+    commentsCache.set(key, { at: Date.now(), comments });
+    if (commentsCache.size > 50) commentsCache.delete(commentsCache.keys().next().value);
+    res.json({ ok: true, id, sort, comments });
+  } catch (e) {
+    console.error('[comments] v=' + id + ' failed: ' + (e.type || 'error') + (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
+    res.status(502).json({ ok: false, error: e.type || 'comments-failed', detail: e.stderr || '' });
   }
 });
 

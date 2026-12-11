@@ -359,9 +359,16 @@ function registerV2(app, { ytDlp }) {
           // runtimeTicks tells the server this segment's exact
           // position (Jellyfin convention) so a transcode restart
           // seeks precisely instead of approximating by index.
-          const segUrl = seg.url + (seg.url.includes('?') ? '&' : '?') +
-            'runtimeTicks=' + Math.round(seg.start * 1e7) +
-            '&actualSegmentLengthTicks=' + Math.round(seg.dur * 1e7);
+          // Only add it when the playlist URI does not already
+          // carry it: Remux's synthetic playlist includes
+          // runtimeTicks itself, and a duplicated query parameter
+          // makes its deserializer reject the request (HTTP 400 —
+          // the 91-second stall, 2026-12-10).
+          const segUrl = /[?&]runtimeTicks=/i.test(seg.url)
+            ? seg.url
+            : seg.url + (seg.url.includes('?') ? '&' : '?') +
+              'runtimeTicks=' + Math.round(seg.start * 1e7) +
+              '&actualSegmentLengthTicks=' + Math.round(seg.dur * 1e7);
           const segT0 = Date.now();
           let up;
           try {

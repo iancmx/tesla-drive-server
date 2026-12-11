@@ -1091,10 +1091,17 @@ main{padding:14px 18px 30px}
           try {
             beaconDiag('wc-progress', {
               at: ms, provider: it.provider || 'youtube', firstFrame: wcFirstFrame,
+              // pos/baseTs/cc first: server log lines truncate, and
+              // these are the fields that diagnose CC sync.
+              pos: +wcPlayer.position().toFixed(2),
+              baseTs: (wcPlayer.feeds[0] && wcPlayer.feeds[0].baseTsSec) || null,
+              cc: (ccEnabled && ccCues) ? (function () {
+                var c = cueAt(ccCues, wcPlayer.position());
+                return c ? { start: +c.start.toFixed(2), text: String(c.text).slice(0, 40) } : null;
+              })() : null,
               bytes: wcPlayer.feeds.map(function (f) { return f.offset; }),
               vq: wcPlayer.vQueue.length - wcPlayer.vFeedIdx, aq: wcPlayer.aQueue.length - wcPlayer.aFeedIdx,
               frames: wcPlayer.stats().framesRendered, started: wcPlayer.started,
-              pos: +wcPlayer.position().toFixed(1),
               vdec: wcPlayer.vdec ? wcPlayer.vdec.state : null,
               adec: wcPlayer.adec ? wcPlayer.adec.state : null,
               vFed: wcPlayer._fedV || 0, vIn: wcPlayer._framesIn || 0,
@@ -1104,7 +1111,6 @@ main{padding:14px 18px 30px}
               vBuf: wcPlayer.frames.length,
               acfg: wcPlayer.acfg ? (wcPlayer.acfg.codec + '/' + wcPlayer.acfg.sampleRate + '/' + wcPlayer.acfg.channels + 'ch/desc' + (wcPlayer.acfg.descLen || 0)) : null,
               aHead: (wcPlayer.feeds[0] && wcPlayer.feeds[0].audioHeadHex) || null,
-              baseTs: (wcPlayer.feeds[0] && wcPlayer.feeds[0].baseTsSec) || null,
               aFed: wcPlayer._fedA || 0, aOut: wcPlayer._aOut || 0,
               aSched: wcPlayer._aSched || 0, aDropped: wcPlayer._aDropped || 0,
               aHeadTs: wcPlayer.aQueue[wcPlayer.aFeedIdx] ? +(wcPlayer.aQueue[wcPlayer.aFeedIdx].timestamp / 1e6).toFixed(2) : null,

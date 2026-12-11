@@ -109,6 +109,7 @@ main{padding:14px 18px 30px}
 .watchctl select{height:44px}
 .npstate{color:var(--sub);font-size:14px}
 #npFps{color:#4caf50;font-weight:600;font-size:14px}
+#npSpeed{color:#8ab4f8;font-weight:600;font-size:14px}
 /* ---- tab bar (YouTube / Jellyfin) ---- */
 .tabbar{display:flex;justify-content:center;padding:12px 18px 2px}
 .tabseg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px;gap:4px}
@@ -372,6 +373,7 @@ main{padding:14px 18px 30px}
       </select>
       <span class="npstate" id="npState">Idle</span>
       <span id="npFps">0 FPS</span>
+      <span id="npSpeed" title="Download speed"></span>
     </div>
     <div id="vDetails" hidden>
       <div class="vstats" id="vStats"></div>
@@ -1088,6 +1090,7 @@ main{padding:14px 18px 30px}
         }, ms);
       });
       wcFpsCount = p.stats().framesRendered; wcFpsAt = performance.now();
+      var speedBytes = 0, speedAt = performance.now(), speedEma = 0;
       wcUiTimer = setInterval(function () {
         if (token !== playSeq || !wcPlayer) return;
         var now = performance.now();
@@ -1095,6 +1098,21 @@ main{padding:14px 18px 30px}
           var st = wcPlayer.stats();
           $('npFps').textContent = Math.round((st.framesRendered - wcFpsCount) * 1000 / (now - wcFpsAt)) + ' FPS';
           wcFpsCount = st.framesRendered; wcFpsAt = now;
+        }
+        // Download speed across the player's feeds (bytes pulled
+        // from the media endpoint), lightly smoothed.
+        if (now - speedAt >= 500) {
+          var total = 0;
+          wcPlayer.feeds.forEach(function (f) { total += f.offset || 0; });
+          var inst = Math.max(0, (total - speedBytes) * 1000 / (now - speedAt));
+          speedEma = speedEma ? speedEma * 0.6 + inst * 0.4 : inst;
+          speedBytes = total; speedAt = now;
+          var el = $('npSpeed');
+          if (el) {
+            el.textContent = speedEma >= 1048576
+              ? '↓ ' + (speedEma / 1048576).toFixed(1) + ' MB/s'
+              : '↓ ' + Math.round(speedEma / 1024) + ' KB/s';
+          }
         }
       }, 500);
     }).catch(function (e) {

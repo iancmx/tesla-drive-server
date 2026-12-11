@@ -151,7 +151,15 @@
         // The seek chase watches this grow instead of re-seeking.
         var atSec = s.cts / s.timescale;
         if (atSec > (self.indexTime || 0)) self.indexTime = atSec;
-        if (self.baseCts[kind] == null) self.baseCts[kind] = s.cts;
+        if (self.baseCts[kind] == null) {
+          self.baseCts[kind] = s.cts;
+          // Raw first-sample time before rebasing: tells us whether
+          // a mid-file HLS entry segment carries absolute tfdt
+          // (true content start) or a restarted zero — needed to
+          // fix CC offset after skips.
+          self.baseTsSec = self.baseTsSec || {};
+          self.baseTsSec[kind] = Math.round(s.cts / s.timescale * 1000) / 1000;
+        }
         self.initDone = true;
         var data = s.data;
         if (kind === 'audio') {

@@ -402,7 +402,7 @@ main{padding:14px 18px 30px}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=10"></script>
+<script src="webcodecs-player.js?v=11"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -1104,6 +1104,7 @@ main{padding:14px 18px 30px}
               vBuf: wcPlayer.frames.length,
               acfg: wcPlayer.acfg ? (wcPlayer.acfg.codec + '/' + wcPlayer.acfg.sampleRate + '/' + wcPlayer.acfg.channels + 'ch/desc' + (wcPlayer.acfg.descLen || 0)) : null,
               aHead: (wcPlayer.feeds[0] && wcPlayer.feeds[0].audioHeadHex) || null,
+              baseTs: (wcPlayer.feeds[0] && wcPlayer.feeds[0].baseTsSec) || null,
               aFed: wcPlayer._fedA || 0, aOut: wcPlayer._aOut || 0,
               aSched: wcPlayer._aSched || 0, aDropped: wcPlayer._aDropped || 0,
               aHeadTs: wcPlayer.aQueue[wcPlayer.aFeedIdx] ? +(wcPlayer.aQueue[wcPlayer.aFeedIdx].timestamp / 1e6).toFixed(2) : null,

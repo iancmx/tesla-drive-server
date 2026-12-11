@@ -1476,6 +1476,35 @@ function registerV2(app, { ytDlp }) {
     return cues;
   }
   const jfCueCache = new Map();
+  // Minimal ASS/SSA Dialogue parser: enough for cue timing and
+  // plain text (styling tags stripped, \\N -> newline).
+  function parseAssCues(text) {
+    const cues = [];
+    let fields = null;
+    const ts = (v) => {
+      const m = /(\d+):(\d{2}):(\d{2})[.,](\d{2,3})/.exec(String(v).trim());
+      if (!m) return null;
+      return (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4].padEnd(3, '0')) / 1000;
+    };
+    for (const line of String(text).split(/\r?\n/)) {
+      if (/^Format:/i.test(line) && !fields) {
+        fields = line.slice(7).split(',').map((f) => f.trim().toLowerCase());
+        continue;
+      }
+      if (!/^Dialogue:/i.test(line)) continue;
+      const parts = line.slice(9).split(',');
+      const f = fields || ['layer', 'start', 'end', 'style', 'name', 'marginl', 'marginr', 'marginv', 'effect', 'text'];
+      const get = (name) => parts[f.indexOf(name)];
+      const start = ts(get('start'));
+      const end = ts(get('end'));
+      if (start == null || end == null) continue;
+      const body = parts.slice(f.indexOf('text')).join(',')
+        .replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\h/g, ' ').trim();
+      if (body) cues.push({ start, dur: Math.max(0.1, end - start), text: body });
+    }
+    return cues.sort((a, b) => a.start - b.start);
+  }
+
   app.get('/api/v2/jellyfin/subtitle', async (req, res) => {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
@@ -1486,10 +1515,36 @@ function registerV2(app, { ytDlp }) {
     const cacheKey = id + '|' + ms + '|' + index;
     try {
       if (!jfCueCache.has(cacheKey)) {
-        const url = client.baseUrl + '/Videos/' + encodeURIComponent(id) + '/' + encodeURIComponent(ms) +
-          '/Subtitles/' + index + '/Stream.vtt?api_key=' + encodeURIComponent(client.keyForUrl || client.token);
-        const text = await fetchText(url);
-        jfCueCache.set(cacheKey, parseVttCues(text));
+        // Route shapes differ across servers/versions: canonical
+        // Jellyfin carries a start-position segment
+        // (.../Subtitles/{index}/0/Stream.vtt), some builds only
+        // accept that form, and ASS tracks may only serve native
+        // .ass. Try in order, log each attempt.
+        const base = client.baseUrl + '/Videos/' + encodeURIComponent(id) + '/' + encodeURIComponent(ms) +
+          '/Subtitles/' + index;
+        const attempts = [
+          { url: base + '/0/Stream.vtt', parse: parseVttCues },
+          { url: base + '/Stream.vtt', parse: parseVttCues },
+          { url: base + '/0/Stream.ass', parse: parseAssCues },
+          { url: base + '/Stream.ass', parse: parseAssCues },
+        ];
+        let cues = null;
+        let lastErr = null;
+        for (const a of attempts) {
+          try {
+            const text = await fetchTextAuth(a.url, client.token);
+            cues = a.parse(text);
+            console.log('[v2] jellyfin subtitle id=' + id.slice(0, 8) + ' index=' + index +
+              ' via ' + new URL(a.url).pathname.split('/').slice(-2).join('/') + ' cues=' + cues.length);
+            if (cues.length) break;
+          } catch (e) {
+            lastErr = e;
+            console.log('[v2] jellyfin subtitle id=' + id.slice(0, 8) + ' index=' + index +
+              ' via ' + new URL(a.url).pathname.split('/').slice(-2).join('/') + ' FAILED ' + e.message.slice(0, 80));
+          }
+        }
+        if (!cues || !cues.length) throw lastErr || new Error('no cues parsed');
+        jfCueCache.set(cacheKey, cues);
         if (jfCueCache.size > 24) jfCueCache.delete(jfCueCache.keys().next().value);
       }
       res.json({ ok: true, cues: jfCueCache.get(cacheKey) });

@@ -88,6 +88,7 @@
     this.initBytes = [];       // appended chunks until first samples (init segment cache, for seeks)
     this.initDone = false;
     this.baseCts = {};         // per kind: first sample cts (timeline zero)
+    this.timeOffsetUs = 0;     // added to chunk timestamps (remux streams start mid-timeline at ~0)
     this.ended = false;
     this._abort = null;
     this.fragments = null;     // [{t, off}] segment index from the server (sidx), when the file has one
@@ -134,7 +135,7 @@
         self.initDone = true;
         self.hooks.onChunk(kind, {
           type: kind === 'video' ? (s.is_sync ? 'key' : 'delta') : 'key',
-          timestamp: Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale),
+          timestamp: Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale) + self.timeOffsetUs,
           duration: Math.round(s.duration * 1e6 / s.timescale),
           data: s.data,
         });
@@ -359,7 +360,12 @@
         this.feeds.push(fa);
       }
     }
-    this.feeds.forEach(function (f) { f.start(); });
+    // A remuxed stream's bytes start at ~0 but its content starts
+    // mid-timeline; the server reports that offset so chunk
+    // timestamps (and therefore position, gating, captions and
+    // progress) stay on the source's absolute timeline.
+    var offsetUs = Math.round((info.timeOffset || 0) * 1e6);
+    this.feeds.forEach(function (f) { f.timeOffsetUs = offsetUs; f.start(); });
     this._raf = requestAnimationFrame(this._render.bind(this));
     // The user tapped play to get here: start as soon as media flows.
     this.play();

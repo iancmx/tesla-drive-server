@@ -400,7 +400,7 @@ main{padding:14px 18px 30px}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=6"></script>
+<script src="webcodecs-player.js?v=7"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -768,6 +768,13 @@ main{padding:14px 18px 30px}
   function seekTo(target) {
     if (!seekEnabled()) return;
     var t = Math.max(0, Math.min(Number(target) || 0, Math.max(0, durationSec - 0.3)));
+    if (wcInfo && wcInfo.seekMode === 'restart' && cur) {
+      // Remuxed Jellyfin stream: no byte ranges to jump within, so
+      // restart playback at the target (the server re-pipes from
+      // there). Same restart the audio picker uses.
+      startPlayback(cur, t);
+      return;
+    }
     if (wcActive && wcPlayer) {
       // In-player seek: the feed jumps to the nearest keyframe and
       // re-primes from there — no restart, no reload.
@@ -972,7 +979,7 @@ main{padding:14px 18px 30px}
     $('npState').textContent = 'Starting…';
     setBufferingUI(true, 'Buffering…');
     var url = it.provider === 'jellyfin'
-      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : ''))
+      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
       : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('quality').value);
     fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (info) {
       if (token !== playSeq) return;

@@ -2,11 +2,13 @@
 /*
  * v2 pass-through API — see docs/ARCHITECTURE-V2.md.
  *
- * The server never transcodes on this path: providers resolve the
- * source's own H.264/AAC stream URLs, the media endpoint relays byte
- * ranges between the source and the car (media hosts send no CORS
- * headers a browser could use, so a same-origin relay is required),
- * and the client demuxes + decodes with WebCodecs.
+ * Providers resolve the source's own stream URLs, the media endpoint
+ * relays byte ranges between the source and the car (media hosts send
+ * no CORS headers a browser could use, so a same-origin relay is
+ * required), and the client demuxes + decodes with WebCodecs. The one
+ * exception: a Jellyfin source that will not serve MP4 (an MKV library
+ * behind a server with no working transcoder) is remuxed on the fly —
+ * stream copy into fragmented MP4, audio to AAC only when needed.
  *
  * Clean-room implementation; concepts are the standard web-player
  * approach. Providers: youtube (yt-dlp), jellyfin (its own API).
@@ -18,6 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const { URL } = require('url');
+const { spawn } = require('child_process');
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const WATCH_URL = (id) => 'https://www.youtube.com/watch?v=' + id;
@@ -94,9 +97,60 @@ function registerV2(app, { ytDlp }) {
   app.use('/api/v2', express.json({ limit: '64kb' }));
 
   // ---- media range proxy -------------------------------------------
+  // Remux pipe: the source serves a container the player cannot
+  // demux (Matroska from a Jellyfin that will not transcode), so
+  // ffmpeg stream-copies it into fragmented MP4 on the fly. Video is
+  // never re-encoded when it is already H.264; audio is copied when
+  // AAC and converted otherwise. Input seeking (-ss before -i)
+  // starts mid-file; the fragmented-MP4 muxer normalizes output
+  // timestamps to ~0 regardless of offset flags (verified), so the
+  // client shifts chunk timestamps by the reported timeOffset to
+  // stay on the source's absolute timeline.
+  // Byte-range seeking is impossible on a pipe: the client restarts
+  // playback at the target time instead (seekMode 'restart').
+  function proxyRemux(req, res, entry) {
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') return res.end();
+    const start = Math.max(0, Number(entry.startSec) || 0);
+    const args = ['-hide_banner', '-loglevel', 'error'];
+    if (start > 0) args.push('-ss', String(start));
+    args.push('-i', entry.url,
+      '-map', '0:v:0',
+      '-map', entry.audioIndex != null ? '0:' + entry.audioIndex : '0:a:0');
+    if (entry.videoCodec === 'h264') args.push('-c:v', 'copy');
+    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23');
+    if (entry.audioCodec === 'aac') args.push('-c:a', 'copy');
+    else args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2');
+    args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-frag_duration', '2000000',
+      '-f', 'mp4', 'pipe:1');
+    const ff = spawn(process.env.FFMPEG || 'ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const t0 = Date.now();
+    let sent = 0;
+    let errTail = '';
+    ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-600); });
+    ff.stdout.on('data', (c) => { sent += c.length; });
+    console.log('[v2] remux start at=' + start + 's v=' + (entry.videoCodec || '?') +
+      ' a=' + (entry.audioCodec || '?') + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
+    ff.on('error', (e) => {
+      console.error('[v2] remux spawn failed: ' + e.message);
+      if (!res.headersSent) res.status(502).json({ ok: false, error: 'remux-unavailable' });
+      else res.destroy();
+    });
+    ff.on('close', (code) => {
+      console.log('[v2] remux done code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
+        (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
+      if (!res.writableEnded) res.end();
+    });
+    ff.stdout.pipe(res);
+    req.on('close', () => { try { ff.kill('SIGKILL'); } catch (e) {} });
+  }
+
   async function proxyMedia(req, res) {
     const entry = getMediaToken(req.params.token);
     if (!entry) return res.status(404).json({ ok: false, error: 'media-token-expired' });
+    if (entry.kind === 'remux') return proxyRemux(req, res, entry);
     const headers = {};
     if (req.headers.range) headers.Range = req.headers.range;
     let retried = false;
@@ -685,6 +739,7 @@ function registerV2(app, { ytDlp }) {
     const id = String(req.query.id || '');
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
     const audioIdx = parseInt(req.query.audio, 10);
+    const startSec = Math.max(0, Number(req.query.start) || 0);
     try {
       const body = {
         UserId: client.userId, StartTimeTicks: 0, IsPlayback: true, AutoOpenLiveStream: true,
@@ -765,9 +820,23 @@ function registerV2(app, { ytDlp }) {
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
       let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
+      const firstRel = rel;
       let sniffed = await sniffContainer(absolute(rel));
+      const diagStreams = ms.MediaStreams || [];
+      const diagV = diagStreams.find((s) => s.Type === 'Video') || {};
+      const diagA = diagStreams.find((s) => s.Type === 'Audio') || {};
+      const diagParams = (() => {
+        try {
+          const u = new URL(rel, 'http://x');
+          const keep = [];
+          u.searchParams.forEach((v, k) => { if (!/api_key|token/i.test(k)) keep.push(k + '=' + v); });
+          return keep.join('&').slice(0, 300);
+        } catch (e) { return '?'; }
+      })();
       console.log('[v2] jellyfin stream-info id=' + id + ' offer1 container=' + (streamContainer(ms) || '?') +
-        ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed);
+        ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed +
+        ' src=' + (ms.Container || '?') + '/' + (diagV.Codec || '?') + '/' + (diagA.Codec || '?') +
+        ' params=' + diagParams);
       if (sniffed !== 'mp4') {
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
         ms = (info.MediaSources || [])[0];
@@ -786,18 +855,37 @@ function registerV2(app, { ytDlp }) {
           console.log('[v2] jellyfin stream-info id=' + id + ' offer3(ext-rewrite) bytes=' + sniffed);
         }
       }
+      // No MP4 obtainable from the server: remux it ourselves. The
+      // input is the first offer's URL — the plainest access to the
+      // file. Access failures (HTTP/auth) are not container
+      // problems and still fail readably.
+      let remux = false;
       if (sniffed !== 'mp4') {
-        console.error('[v2] jellyfin stream-info id=' + id + ' no MP4 stream obtainable (bytes=' + sniffed + ')');
-        return res.status(422).json({
-          ok: false, error: 'unsupported-container',
-          detail: 'Jellyfin keeps serving a ' + sniffed + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
-        });
+        if (/^(http-|error:)/.test(sniffed)) {
+          console.error('[v2] jellyfin stream-info id=' + id + ' stream unreachable (bytes=' + sniffed + ')');
+          return res.status(422).json({
+            ok: false, error: 'stream-unreachable',
+            detail: 'Jellyfin\'s stream could not be read (' + sniffed + ').',
+          });
+        }
+        remux = true;
+        rel = firstRel;
+        console.log('[v2] jellyfin stream-info id=' + id + ' engaging remux pipe (bytes=' + sniffed + ' start=' + startSec + 's)');
       }
       const withKey = absolute(rel);
-      const tok = putMediaToken({
-        url: withKey, mime: 'video/mp4',
-        refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.
-      });
+      const msStreams = ms.MediaStreams || [];
+      const tok = remux
+        ? putMediaToken({
+            kind: 'remux', url: withKey, mime: 'video/mp4', refresh: null,
+            startSec,
+            audioIndex: Number.isInteger(audioIdx) ? audioIdx : null,
+            videoCodec: String((msStreams.find((s) => s.Type === 'Video') || {}).Codec || '').toLowerCase(),
+            audioCodec: String((msStreams.find((s) => s.Type === 'Audio') || {}).Codec || '').toLowerCase(),
+          })
+        : putMediaToken({
+            url: withKey, mime: 'video/mp4',
+            refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.
+          });
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
       console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
@@ -807,6 +895,10 @@ function registerV2(app, { ytDlp }) {
         ok: true, provider: 'jellyfin', id,
         title: ms.Name || '', duration: ms.RunTimeTicks ? Math.round(ms.RunTimeTicks / 1e7) : null, live: false,
         playSessionId: info.PlaySessionId || null,
+        // Remuxed streams cannot byte-seek; the client restarts
+        // playback at the target time (stream-info &start=).
+        remux, seekMode: remux ? 'restart' : 'byte',
+        timeOffset: remux ? startSec : 0,
         // Jellyfin serves one combined (muxed) stream: a single track
         // entry carries both codecs; the client demuxes both from it.
         tracks: [{

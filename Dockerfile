@@ -1,9 +1,11 @@
 # TeslaDrive — single container: frontend + backend.
 #
-# Base: Node 22 on Debian bookworm (slim). No ffmpeg: the modern player
-# never transcodes (the car browser decodes the original H.264/AAC with
-# WebCodecs). yt-dlp is the self-contained PyInstaller binary from the
-# official GitHub releases (pinned via YT_DLP_VERSION; no Python needed).
+# Base: Node 22 on Debian bookworm (slim). The modern player decodes
+# the original H.264/AAC in the car browser with WebCodecs; ffmpeg is
+# present only for the Jellyfin remux pipe (stream-copy an MKV source
+# into fragmented MP4 when the server will not transcode). yt-dlp is
+# the self-contained PyInstaller binary from the official GitHub
+# releases (pinned via YT_DLP_VERSION; no Python needed).
 FROM node:22-bookworm-slim
 
 ARG YT_DLP_VERSION=2026.10.26
@@ -16,9 +18,9 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 # curl (yt-dlp download + healthcheck), ca-certificates for HTTPS to
-# YouTube / googlevideo.
+# YouTube / googlevideo, ffmpeg for the Jellyfin remux pipe.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
  && curl -fsSL -o /usr/local/bin/yt-dlp \
       "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_linux" \

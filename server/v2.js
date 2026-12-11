@@ -705,38 +705,60 @@ function registerV2(app, { ytDlp }) {
         body: JSON.stringify({ ...body, ...(extra || {}) }),
       });
       // The player demuxes MP4 only. When the source codecs are
-      // compatible Jellyfin prefers a cheap remux (DirectStream)
-      // and keeps the SOURCE container — an MKV library then serves
+      // compatible Jellyfin prefers a cheap remux and keeps the
+      // SOURCE container — an MKV library then serves
       // video/x-matroska despite the mp4-only profile, and the
       // player buffers forever on bytes it cannot parse (seen live
-      // 2026-12-10). Detect that offer and re-ask with direct
-      // play/stream disabled, which forces the progressive MP4
-      // transcode from the profile.
+      // 2026-12-10). Worse, the PlaybackInfo metadata can CLAIM
+      // mp4 (TranscodingContainer echoes the profile) while the
+      // bytes are Matroska — so the stream URL's extension, which
+      // Jellyfin generates from the real output container, is the
+      // ground truth here, not the metadata fields.
       const streamContainer = (m) => String((m && (m.TranscodingContainer || m.Container)) || '').toLowerCase();
+      const urlExt = (u) => {
+        try {
+          const m = /\.([a-z0-9]+)$/i.exec(new URL(u, 'http://x').pathname);
+          return m ? m[1].toLowerCase() : '';
+        } catch (e) { return ''; }
+      };
+      const MP4_EXTS = ['mp4', 'm4v', 'mov'];
       const usableMp4 = (m) => {
         if (!m) return false;
         const url = m.DirectStreamUrl || m.TranscodingUrl || '';
         if (/\.m3u8($|\?)/.test(url)) return false;
-        return ['mp4', 'm4v', 'mov'].includes(streamContainer(m));
+        const ext = urlExt(url);
+        if (ext) return MP4_EXTS.includes(ext);
+        return MP4_EXTS.includes(streamContainer(m));
       };
       let info = await askPlaybackInfo();
       let ms = (info.MediaSources || [])[0];
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+      let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!usableMp4(ms)) {
         console.log('[v2] jellyfin stream-info id=' + id + ' offered container=' + (streamContainer(ms) || '?') +
-          ' — re-asking with direct play/stream disabled to force mp4 transcode');
+          ' ext=' + (urlExt(rel || '') || '?') + ' — re-asking with direct play/stream disabled to force mp4 transcode');
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
         ms = (info.MediaSources || [])[0];
         if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+        rel = ms.DirectStreamUrl || ms.TranscodingUrl;
         if (!usableMp4(ms)) {
-          console.error('[v2] jellyfin stream-info id=' + id + ' still not mp4 after forced transcode (container=' + (streamContainer(ms) || '?') + ')');
-          return res.status(422).json({
-            ok: false, error: 'unsupported-container',
-            detail: 'Jellyfin offered a ' + (streamContainer(ms) || 'unknown') + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
-          });
+          // Last lever: Jellyfin's stream endpoint keys the output
+          // container off the URL extension, so asking the same
+          // transcode URL as .mp4 makes it produce MP4.
+          const ext = urlExt(rel || '');
+          if (rel && ext && !MP4_EXTS.includes(ext)) {
+            const rewritten = rel.replace(new RegExp('\\.' + ext + '(\\?|$)', 'i'), '.mp4$1');
+            console.log('[v2] jellyfin stream-info id=' + id + ' forced offer still ext=' + ext + ' — rewriting stream URL extension to .mp4');
+            rel = rewritten;
+          } else {
+            console.error('[v2] jellyfin stream-info id=' + id + ' still not mp4 after forced transcode (container=' + (streamContainer(ms) || '?') + ' ext=' + (ext || '?') + ')');
+            return res.status(422).json({
+              ok: false, error: 'unsupported-container',
+              detail: 'Jellyfin offered a ' + (ext || streamContainer(ms) || 'unknown') + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
+            });
+          }
         }
       }
-      const rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
       const abs = rel.startsWith('http') ? rel : client.baseUrl + rel;
       const sep = abs.includes('?') ? '&' : '?';

@@ -1196,6 +1196,10 @@ function registerV2(app, { ytDlp }) {
         // client restarts playback at the target time (stream-info
         // &start=), and chunk timestamps shift by timeOffset.
         remux, hls, seekMode: (remux || hls) ? 'restart' : 'byte',
+        // HLS segments carry absolute tfdt, so the player should
+        // trust chunk timestamps raw; the remux pipe's output
+        // starts at ~0 and needs the timeOffset shift instead.
+        absoluteTs: !!hls,
         timeOffset: remux ? startSec : hls ? (hlsContentStart != null ? hlsContentStart : startSec) : 0,
         // Jellyfin serves one combined (muxed) stream: a single track
         // entry carries both codecs; the client demuxes both from it.

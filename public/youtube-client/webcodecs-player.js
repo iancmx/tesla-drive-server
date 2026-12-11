@@ -179,7 +179,14 @@
         }
         self.hooks.onChunk(kind, {
           type: kind === 'video' ? (s.is_sync ? 'key' : 'delta') : 'key',
-          timestamp: Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale) + self.timeOffsetUs,
+          // absoluteTs feeds (HLS entry segments) carry true
+          // timeline timestamps in tfdt; use them raw. Rebasing
+          // to an estimated segment start put position — and CC
+          // lookup — seconds off after skips (live: entry claimed
+          // 72s, true start 74.x).
+          timestamp: self.absoluteTs
+            ? Math.round(s.cts * 1e6 / s.timescale)
+            : Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale) + self.timeOffsetUs,
           duration: Math.round(s.duration * 1e6 / s.timescale),
           data: data,
         });
@@ -408,8 +415,12 @@
     // mid-timeline; the server reports that offset so chunk
     // timestamps (and therefore position, gating, captions and
     // progress) stay on the source's absolute timeline.
-    var offsetUs = Math.round((info.timeOffset || 0) * 1e6);
-    this.feeds.forEach(function (f) { f.timeOffsetUs = offsetUs; f.start(); });
+    var offsetUs = info.absoluteTs ? 0 : Math.round((info.timeOffset || 0) * 1e6);
+    this.feeds.forEach(function (f) {
+      f.timeOffsetUs = offsetUs;
+      f.absoluteTs = !!info.absoluteTs;
+      f.start();
+    });
     this._raf = requestAnimationFrame(this._render.bind(this));
     // The user tapped play to get here: start as soon as media flows.
     this.play();

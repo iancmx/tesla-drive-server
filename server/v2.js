@@ -84,6 +84,10 @@ async function fetchJson(urlStr, opts = {}) {
     e.body = text.slice(0, 300);
     throw e;
   }
+  // 204/empty-body success responses (Jellyfin progress reports)
+  // are not JSON; treating them as parse failures made every
+  // progress report log FAILED even though it landed.
+  if (!text.trim()) return null;
   return JSON.parse(text);
 }
 

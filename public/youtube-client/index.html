@@ -665,6 +665,7 @@ main{padding:14px 18px 30px}
       } else {
         $('jfDetail').style.display = 'none';
         $('jfView').style.display = 'block';
+        if (typeof jfLoadShelves === 'function' && typeof jfSess !== 'undefined' && jfSess) jfLoadShelves();
       }
     } else {
       $('jfView').style.display = 'none';
@@ -1740,11 +1741,13 @@ main{padding:14px 18px 30px}
     }
     jfBooted = true;
   }
-  function jfLoadHome() {
-    $('jfWho').textContent = jfSess.userName ? ('Signed in as ' + jfSess.userName) : 'Jellyfin';
-    $('jfSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
-    $('jfDisconnect').style.display = jfSess.env ? 'none' : '';
+  // Continue Watching / Next Up only. Refreshed every time the
+  // Jellyfin home becomes visible again — after playback the
+  // shelves must reflect the progress just reported, or a show
+  // you just watched is missing from Continue Watching.
+  function jfLoadShelves() {
     var shelves = $('jfShelves');
+    if (!shelves) return;
     shelves.innerHTML = '';
     [['/api/v2/jellyfin/resume', 'Continue watching'], ['/api/v2/jellyfin/nextup', 'Next up']].forEach(function (pair) {
       fetch(withKey(jfQ(pair[0]))).then(function (r) { return r.json(); }).then(function (d) {
@@ -1755,6 +1758,12 @@ main{padding:14px 18px 30px}
         shelves.appendChild(h); shelves.appendChild(row);
       }).catch(function () {});
     });
+  }
+  function jfLoadHome() {
+    $('jfWho').textContent = jfSess.userName ? ('Signed in as ' + jfSess.userName) : 'Jellyfin';
+    $('jfSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
+    $('jfDisconnect').style.display = jfSess.env ? 'none' : '';
+    jfLoadShelves();
     var chips = $('jfLibChips');
     chips.innerHTML = '';
     fetch(withKey(jfQ('/api/v2/jellyfin/libraries'))).then(function (r) { return r.json(); }).then(function (d) {

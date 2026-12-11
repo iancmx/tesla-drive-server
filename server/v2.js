@@ -1043,11 +1043,22 @@ function registerV2(app, { ytDlp }) {
           // the offer (seen live: a title with subtitles
           // offered no subtitle choices). We fetch them as
           // WebVTT through the subtitle endpoint.
+          // Embed entries matter most: for a remote (debrid)
+          // source the server cannot extract embedded subtitles
+          // on demand, so it drops embedded subtitle streams
+          // from the offer unless the profile declares Embed
+          // support for the codec — which is why phone clients
+          // (mpv-based, embed everything) see subtitles the web
+          // UI doesn't. We render cues ourselves from the
+          // subtitle endpoint either way.
           SubtitleProfiles: [
+            { Format: 'ass', Method: 'Embed' },
+            { Format: 'srt', Method: 'Embed' },
+            { Format: 'vtt', Method: 'Embed' },
+            { Format: 'tx3g', Method: 'Embed' },
             { Format: 'vtt', Method: 'External' },
             { Format: 'srt', Method: 'External' },
             { Format: 'ass', Method: 'External' },
-            { Format: 'ssa', Method: 'External' },
           ],
         },
       };

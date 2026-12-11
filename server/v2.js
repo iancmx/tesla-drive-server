@@ -147,10 +147,184 @@ function registerV2(app, { ytDlp }) {
     req.on('close', () => { try { ff.kill('SIGKILL'); } catch (e) {} });
   }
 
+
+  // ---- HLS fMP4 feeder ---------------------------------------------
+  // The server (Remux/Jellyfin) does the remux/transcode into HLS
+  // fMP4 segments; this endpoint flattens master -> variant -> init +
+  // segments back into the single fragmented-MP4 byte stream the
+  // player demuxes. Segment fetches stay server-side (the car
+  // browser cannot read them cross-origin), the playlist is polled
+  // while the transcode session grows it, and seeking restarts
+  // playback at the target time like the remux pipe.
+  async function fetchUpstream(urlStr, { headers = {}, redirects = 3 } = {}) {
+    let url = urlStr;
+    for (;;) {
+      const { up } = await openUpstream(url, { headers });
+      if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location && redirects > 0) {
+        redirects--;
+        url = new URL(up.headers.location, url).href;
+        up.resume();
+        continue;
+      }
+      return { up, url };
+    }
+  }
+  async function fetchTextAuth(urlStr, token) {
+    const { up, url } = await fetchUpstream(urlStr, {
+      headers: token ? { 'X-Emby-Token': token } : {},
+    });
+    const chunks = [];
+    await new Promise((resolve, reject) => {
+      up.on('data', (c) => chunks.push(c));
+      up.on('end', resolve);
+      up.on('error', reject);
+    });
+    if (up.statusCode < 200 || up.statusCode >= 300) {
+      throw new Error('HTTP ' + up.statusCode + ' from ' + new URL(urlStr).pathname);
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), url };
+  }
+  // First variant URI of a master playlist, resolved absolute. A
+  // playlist that is already a variant (has segments / EXT-X-MAP)
+  // resolves to itself.
+  function hlsVariantUrl(text, baseUrl) {
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
+        for (let j = i + 1; j < lines.length; j++) {
+          const uri = lines[j].trim();
+          if (uri && !uri.startsWith('#')) return new URL(uri, baseUrl).href;
+        }
+      }
+    }
+    return baseUrl;
+  }
+  function parseVariantPlaylist(text, baseUrl) {
+    let initUri = null;
+    const segments = [];
+    let ended = false;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith('#EXT-X-MAP:')) {
+        const m = /URI="([^"]+)"/.exec(line);
+        if (m) initUri = new URL(m[1], baseUrl).href;
+      } else if (line === '#EXT-X-ENDLIST') {
+        ended = true;
+      } else if (line && !line.startsWith('#')) {
+        segments.push(new URL(line, baseUrl).href);
+      }
+    }
+    return { initUri, segments, ended };
+  }
+  // Verify an HLS offer really carries fMP4 segments (not MPEG-TS):
+  // fetch master -> variant, wait briefly for the init segment to
+  // appear while the transcode session starts, sniff its magic.
+  // Fetching the master also starts/pre-warms the session, which is
+  // keyed by PlaySessionId and reused by the feeder.
+  async function verifyHlsFmp4(masterUrl, token) {
+    try {
+      const master = await fetchTextAuth(masterUrl, token);
+      const variantUrl = hlsVariantUrl(master.text, master.url);
+      const deadline = Date.now() + 12000;
+      for (;;) {
+        const variant = await fetchTextAuth(variantUrl, token);
+        const parsed = parseVariantPlaylist(variant.text, variant.url);
+        if (parsed.initUri) {
+          const { up } = await fetchUpstream(parsed.initUri, {
+            headers: { ...(token ? { 'X-Emby-Token': token } : {}), Range: 'bytes=0-65535' },
+          });
+          const chunks = [];
+          let total = 0;
+          await new Promise((resolve) => {
+            up.on('data', (c) => { chunks.push(c); total += c.length; if (total >= 16) { up.destroy(); resolve(); } });
+            up.on('end', resolve);
+            up.on('error', resolve);
+            up.on('close', resolve);
+          });
+          const buf = Buffer.concat(chunks);
+          return buf.length >= 8 && buf.toString('latin1', 4, 8) === 'ftyp' ? 'fmp4' : 'not-fmp4';
+        }
+        if (parsed.segments.length && !parsed.initUri) return 'ts-segments';
+        if (Date.now() > deadline) return 'no-init-yet';
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    } catch (e) {
+      return 'error:' + e.message.slice(0, 60);
+    }
+  }
+  async function proxyHls(req, res, entry) {
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') return res.end();
+    const t0 = Date.now();
+    let sent = 0;
+    let closed = false;
+    req.on('close', () => { closed = true; });
+    const writeAll = (buf) => new Promise((resolve) => {
+      if (closed) return resolve(false);
+      sent += buf.length;
+      if (res.write(buf)) return resolve(true);
+      res.once('drain', () => resolve(!closed));
+    });
+    console.log('[v2] hls feeder start path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
+    try {
+      const master = await fetchTextAuth(entry.url, entry.token);
+      const variantUrl = hlsVariantUrl(master.text, master.url);
+      const sentUris = new Set();
+      let initSent = false;
+      let failures = 0;
+      for (;;) {
+        if (closed) break;
+        let parsed;
+        try {
+          const variant = await fetchTextAuth(variantUrl, entry.token);
+          parsed = parseVariantPlaylist(variant.text, variant.url);
+          failures = 0;
+        } catch (e) {
+          if (++failures > 10) throw e;
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        if (!initSent && parsed.initUri) {
+          const { up } = await fetchUpstream(parsed.initUri, {
+            headers: entry.token ? { 'X-Emby-Token': entry.token } : {},
+          });
+          if (up.statusCode < 200 || up.statusCode >= 300) throw new Error('init segment HTTP ' + up.statusCode);
+          for await (const chunk of up) { if (!await writeAll(chunk)) break; }
+          initSent = true;
+        }
+        let progressed = false;
+        for (const segUrl of parsed.segments) {
+          if (closed) break;
+          if (sentUris.has(segUrl)) continue;
+          const { up } = await fetchUpstream(segUrl, {
+            headers: entry.token ? { 'X-Emby-Token': entry.token } : {},
+          });
+          if (up.statusCode < 200 || up.statusCode >= 300) {
+            // Segment not ready yet (session still producing it);
+            // retry on the next playlist poll.
+            up.resume();
+            continue;
+          }
+          for await (const chunk of up) { if (!await writeAll(chunk)) break; }
+          sentUris.add(segUrl);
+          progressed = true;
+        }
+        if (parsed.ended && parsed.segments.every((u) => sentUris.has(u))) break;
+        if (!progressed) await new Promise((r) => setTimeout(r, 1000));
+      }
+      console.log('[v2] hls feeder done sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
+    } catch (e) {
+      console.error('[v2] hls feeder failed sent=' + sent + ': ' + e.message);
+    }
+    if (!res.writableEnded) res.end();
+  }
+
   async function proxyMedia(req, res) {
     const entry = getMediaToken(req.params.token);
     if (!entry) return res.status(404).json({ ok: false, error: 'media-token-expired' });
     if (entry.kind === 'remux') return proxyRemux(req, res, entry);
+    if (entry.kind === 'hls') return proxyHls(req, res, entry);
     const headers = {};
     if (req.headers.range) headers.Range = req.headers.range;
     let retried = false;
@@ -742,7 +916,7 @@ function registerV2(app, { ytDlp }) {
     const startSec = Math.max(0, Number(req.query.start) || 0);
     try {
       const body = {
-        UserId: client.userId, StartTimeTicks: 0, IsPlayback: true, AutoOpenLiveStream: true,
+        UserId: client.userId, StartTimeTicks: Math.round(startSec * 1e7), IsPlayback: true, AutoOpenLiveStream: true,
         // Audio track choice is a PlaybackInfo parameter; subtitles
         // are delivered separately as WebVTT (see the subtitle
         // endpoint) so they never force a burn-in transcode.
@@ -750,7 +924,15 @@ function registerV2(app, { ytDlp }) {
         DeviceProfile: {
           Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
           DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
-          TranscodingProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video', Protocol: 'http', Context: 'Streaming', MaxAudioChannels: '2' }],
+          // HLS with fMP4 segments is the transcoding shape we ask
+          // for — and the ONLY one: Remux prefers HTTP progressive
+          // when both are offered, and its progressive endpoint
+          // promotes copy-video MP4 output to Matroska (verified in
+          // its source), which is how an MKV library kept serving
+          // Matroska bytes under an MP4 label. HLS fMP4 segments are
+          // stream-copied by the server and flattened back into one
+          // fragmented MP4 by the media endpoint.
+          TranscodingProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video', Protocol: 'hls', Context: 'Streaming', MaxAudioChannels: '2' }],
           CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
         },
       };
@@ -815,13 +997,24 @@ function registerV2(app, { ytDlp }) {
           clearTimeout(timer);
         }
       };
+      // Evaluate an offer by what it actually serves, never by its
+      // labels (see the container saga above): an HLS offer is
+      // verified down to its init segment, a progressive offer by
+      // its first bytes. Returns 'hls' | 'mp4' | <what was found>.
+      const evaluateOffer = async (offerRel) => {
+        if (/\.m3u8($|\?)/.test(offerRel)) {
+          const verdict = await verifyHlsFmp4(absolute(offerRel), client.token);
+          return verdict === 'fmp4' ? 'hls' : 'hls-' + verdict;
+        }
+        return sniffContainer(absolute(offerRel));
+      };
       let info = await askPlaybackInfo();
       let ms = (info.MediaSources || [])[0];
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
       let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
       const firstRel = rel;
-      let sniffed = await sniffContainer(absolute(rel));
+      let mode = await evaluateOffer(rel);
       const diagStreams = ms.MediaStreams || [];
       const diagV = diagStreams.find((s) => s.Type === 'Video') || {};
       const diagA = diagStreams.find((s) => s.Type === 'Audio') || {};
@@ -834,44 +1027,37 @@ function registerV2(app, { ytDlp }) {
         } catch (e) { return '?'; }
       })();
       console.log('[v2] jellyfin stream-info id=' + id + ' offer1 container=' + (streamContainer(ms) || '?') +
-        ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed +
+        ' ext=' + (urlExt(rel) || '?') + ' mode=' + mode +
         ' src=' + (ms.Container || '?') + '/' + (diagV.Codec || '?') + '/' + (diagA.Codec || '?') +
         ' params=' + diagParams);
-      if (sniffed !== 'mp4') {
+      if (mode !== 'hls' && mode !== 'mp4') {
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
         ms = (info.MediaSources || [])[0];
         if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
         rel = ms.DirectStreamUrl || ms.TranscodingUrl;
         if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
-        sniffed = await sniffContainer(absolute(rel));
+        mode = await evaluateOffer(rel);
         console.log('[v2] jellyfin stream-info id=' + id + ' offer2(forced) container=' + (streamContainer(ms) || '?') +
-          ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed);
+          ' ext=' + (urlExt(rel) || '?') + ' mode=' + mode);
       }
-      if (sniffed !== 'mp4') {
-        const ext = urlExt(rel);
-        if (ext && ext !== 'mp4') {
-          rel = rel.replace(new RegExp('\\.' + ext + '(\\?|$)', 'i'), '.mp4$1');
-          sniffed = await sniffContainer(absolute(rel));
-          console.log('[v2] jellyfin stream-info id=' + id + ' offer3(ext-rewrite) bytes=' + sniffed);
-        }
-      }
-      // No MP4 obtainable from the server: remux it ourselves. The
-      // input is the first offer's URL — the plainest access to the
-      // file. Access failures (HTTP/auth) are not container
-      // problems and still fail readably.
+      // Last resort: remux it ourselves (ffmpeg stream-copy pipe).
+      // The input is the first offer's URL — the plainest access to
+      // the file, and ffmpeg reads HLS inputs too. Access failures
+      // (HTTP/auth) are not container problems and fail readably.
       let remux = false;
-      if (sniffed !== 'mp4') {
-        if (/^(http-|error:)/.test(sniffed)) {
-          console.error('[v2] jellyfin stream-info id=' + id + ' stream unreachable (bytes=' + sniffed + ')');
+      if (mode !== 'hls' && mode !== 'mp4') {
+        if (/^(http-|error:|hls-error:)/.test(mode)) {
+          console.error('[v2] jellyfin stream-info id=' + id + ' stream unreachable (mode=' + mode + ')');
           return res.status(422).json({
             ok: false, error: 'stream-unreachable',
-            detail: 'Jellyfin\'s stream could not be read (' + sniffed + ').',
+            detail: 'Jellyfin\'s stream could not be read (' + mode + ').',
           });
         }
         remux = true;
         rel = firstRel;
-        console.log('[v2] jellyfin stream-info id=' + id + ' engaging remux pipe (bytes=' + sniffed + ' start=' + startSec + 's)');
+        console.log('[v2] jellyfin stream-info id=' + id + ' engaging remux pipe (mode=' + mode + ' start=' + startSec + 's)');
       }
+      const hls = mode === 'hls' && !remux;
       const withKey = absolute(rel);
       const msStreams = ms.MediaStreams || [];
       const tok = remux
@@ -882,10 +1068,15 @@ function registerV2(app, { ytDlp }) {
             videoCodec: String((msStreams.find((s) => s.Type === 'Video') || {}).Codec || '').toLowerCase(),
             audioCodec: String((msStreams.find((s) => s.Type === 'Audio') || {}).Codec || '').toLowerCase(),
           })
-        : putMediaToken({
-            url: withKey, mime: 'video/mp4',
-            refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.
-          });
+        : hls
+          ? putMediaToken({
+              kind: 'hls', url: withKey, mime: 'video/mp4', refresh: null,
+              token: client.token, // segment fetches stay server-side
+            })
+          : putMediaToken({
+              url: withKey, mime: 'video/mp4',
+              refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.
+            });
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
       console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
@@ -895,10 +1086,11 @@ function registerV2(app, { ytDlp }) {
         ok: true, provider: 'jellyfin', id,
         title: ms.Name || '', duration: ms.RunTimeTicks ? Math.round(ms.RunTimeTicks / 1e7) : null, live: false,
         playSessionId: info.PlaySessionId || null,
-        // Remuxed streams cannot byte-seek; the client restarts
-        // playback at the target time (stream-info &start=).
-        remux, seekMode: remux ? 'restart' : 'byte',
-        timeOffset: remux ? startSec : 0,
+        // HLS-flattened and remuxed streams cannot byte-seek; the
+        // client restarts playback at the target time (stream-info
+        // &start=), and chunk timestamps shift by timeOffset.
+        remux, hls, seekMode: (remux || hls) ? 'restart' : 'byte',
+        timeOffset: (remux || hls) ? startSec : 0,
         // Jellyfin serves one combined (muxed) stream: a single track
         // entry carries both codecs; the client demuxes both from it.
         tracks: [{

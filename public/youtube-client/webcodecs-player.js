@@ -116,8 +116,28 @@
           } catch (e) { cfg.description = null; }
         } else {
           cfg.sampleRate = t.audio.sample_rate; cfg.channels = t.audio.channel_count;
-          var ot = parseInt(String(t.codec).split('.')[2], 10);
-          cfg.description = buildASC(isNaN(ot) ? 2 : ot, cfg.sampleRate, cfg.channels);
+          // Prefer the real AudioSpecificConfig from the init
+          // segment's esds over a synthesized one: when the two
+          // disagree (SBR/PS signaling, channel config, sample
+          // rate), Chrome's AAC decoder accepts chunks and then
+          // silently never emits output — seen live 2026-12-10
+          // (aFed climbing, aOut stuck at 0, no error).
+          cfg.description = null;
+          try {
+            var atrack = file.getTrackById(t.id);
+            var aentry = atrack.mdia.minf.stbl.stsd.entries[0];
+            var descs = aentry && aentry.esds && aentry.esds.esd && aentry.esds.esd.descs;
+            (descs || []).forEach(function (d) {
+              (d.descs || []).forEach(function (dd) {
+                if (dd.tag === 5 && dd.data && dd.data.length) cfg.description = dd.data;
+              });
+            });
+          } catch (e) { cfg.description = null; }
+          if (!cfg.description) {
+            var ot = parseInt(String(t.codec).split('.')[2], 10);
+            cfg.description = buildASC(isNaN(ot) ? 2 : ot, cfg.sampleRate, cfg.channels);
+          }
+          cfg.descLen = cfg.description ? cfg.description.length : 0;
         }
         file.setExtractionOptions(t.id, kind, { nbSamples: 24 });
         self.hooks.onTrackReady(kind, cfg);
@@ -133,11 +153,27 @@
         if (atSec > (self.indexTime || 0)) self.indexTime = atSec;
         if (self.baseCts[kind] == null) self.baseCts[kind] = s.cts;
         self.initDone = true;
+        var data = s.data;
+        if (kind === 'audio') {
+          // Some AAC copies carry ADTS framing inside MP4 samples;
+          // WebCodecs wants raw frames. Detect once from the first
+          // sample's sync word and strip headers from then on.
+          if (self._adts == null) {
+            self._adts = data.length > 7 && data[0] === 0xff && (data[1] & 0xf6) === 0xf0;
+            self.audioHeadHex = Array.from(data.subarray(0, 8)).map(function (b) {
+              return b.toString(16).padStart(2, '0');
+            }).join('');
+          }
+          if (self._adts) {
+            var hdrLen = 7 + ((data[1] & 1) ? 0 : 2);
+            if (data.length > hdrLen) data = data.subarray(hdrLen);
+          }
+        }
         self.hooks.onChunk(kind, {
           type: kind === 'video' ? (s.is_sync ? 'key' : 'delta') : 'key',
           timestamp: Math.round((s.cts - self.baseCts[kind]) * 1e6 / s.timescale) + self.timeOffsetUs,
           duration: Math.round(s.duration * 1e6 / s.timescale),
-          data: s.data,
+          data: data,
         });
       }
       if (samples.length) file.releaseUsedSamples(id, samples[samples.length - 1].number);

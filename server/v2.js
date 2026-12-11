@@ -699,13 +699,43 @@ function registerV2(app, { ytDlp }) {
           CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
         },
       };
-      const info = await fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
+      const askPlaybackInfo = (extra) => fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
         method: 'POST',
         headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, ...(extra || {}) }),
       });
-      const ms = (info.MediaSources || [])[0];
+      // The player demuxes MP4 only. When the source codecs are
+      // compatible Jellyfin prefers a cheap remux (DirectStream)
+      // and keeps the SOURCE container — an MKV library then serves
+      // video/x-matroska despite the mp4-only profile, and the
+      // player buffers forever on bytes it cannot parse (seen live
+      // 2026-12-10). Detect that offer and re-ask with direct
+      // play/stream disabled, which forces the progressive MP4
+      // transcode from the profile.
+      const streamContainer = (m) => String((m && (m.TranscodingContainer || m.Container)) || '').toLowerCase();
+      const usableMp4 = (m) => {
+        if (!m) return false;
+        const url = m.DirectStreamUrl || m.TranscodingUrl || '';
+        if (/\.m3u8($|\?)/.test(url)) return false;
+        return ['mp4', 'm4v', 'mov'].includes(streamContainer(m));
+      };
+      let info = await askPlaybackInfo();
+      let ms = (info.MediaSources || [])[0];
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+      if (!usableMp4(ms)) {
+        console.log('[v2] jellyfin stream-info id=' + id + ' offered container=' + (streamContainer(ms) || '?') +
+          ' — re-asking with direct play/stream disabled to force mp4 transcode');
+        info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
+        ms = (info.MediaSources || [])[0];
+        if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+        if (!usableMp4(ms)) {
+          console.error('[v2] jellyfin stream-info id=' + id + ' still not mp4 after forced transcode (container=' + (streamContainer(ms) || '?') + ')');
+          return res.status(422).json({
+            ok: false, error: 'unsupported-container',
+            detail: 'Jellyfin offered a ' + (streamContainer(ms) || 'unknown') + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
+          });
+        }
+      }
       const rel = ms.DirectStreamUrl || ms.TranscodingUrl;
       if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
       const abs = rel.startsWith('http') ? rel : client.baseUrl + rel;
@@ -718,6 +748,7 @@ function registerV2(app, { ytDlp }) {
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
       console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
+        ' container=' + (streamContainer(ms) || '?') +
         ' path=' + (() => { try { return new URL(withKey).pathname; } catch (e) { return '?'; } })());
       res.json({
         ok: true, provider: 'jellyfin', id,

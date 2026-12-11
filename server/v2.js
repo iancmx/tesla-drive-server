@@ -1520,7 +1520,13 @@ function registerV2(app, { ytDlp }) {
       UserId: client.userId, IsPlayback: true, AutoOpenLiveStream: true,
       DeviceProfile: {
         Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
-        DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
+        // Ask for direct play of the original container: the
+        // transcoding offer strips subtitle tracks, the original
+        // file carries them all.
+        DirectPlayProfiles: [
+          { Container: 'mkv', Type: 'Video' },
+          { Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' },
+        ],
         TranscodingProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video', Protocol: 'http', Context: 'Streaming', MaxAudioChannels: '2' }],
         CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
       },
@@ -1531,16 +1537,17 @@ function registerV2(app, { ytDlp }) {
       body: JSON.stringify(body),
     });
     const ms = (info.MediaSources || [])[0] || {};
-    const rel = ms.TranscodingUrl || ms.DirectStreamUrl;
+    const rel = ms.DirectStreamUrl || ms.TranscodingUrl;
     if (!rel) throw new Error('no progressive stream for subtitle extraction');
     const url = new URL(rel, client.baseUrl).toString();
-    console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index + ' via ffmpeg');
+    console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index +
+      ' via ffmpeg direct=' + !!ms.DirectStreamUrl + ' path=' + new URL(url).pathname);
     const started = Date.now();
     const text = await new Promise((resolve, reject) => {
       const ff = spawn(process.env.FFMPEG || 'ffmpeg', [
         '-hide_banner', '-loglevel', 'error',
         '-i', url,
-        '-map', '0:' + index,
+        '-map', '0:' + index + '?',
         '-f', 'webvtt', 'pipe:1',
       ], { stdio: ['ignore', 'pipe', 'pipe'] });
       const chunks = [];

@@ -212,7 +212,11 @@
       for (;;) {
         // Backpressure: stop pulling bytes when the player already
         // holds plenty of undecoded media for this file's track(s).
-        while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec() > 45) await sleep(150);
+        // Buffer well ahead: segment production on the server
+        // can stall for tens of seconds (debrid source pace),
+        // and a 45s cushion drained to silence live. 75s absorbs
+        // typical stalls without unbounded memory.
+        while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec() > 75) await sleep(150);
         if (self.aborted || gen !== (self._gen || 0)) return;
         var r = await reader.read();
         if (r.done) break;

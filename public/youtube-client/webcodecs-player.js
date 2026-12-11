@@ -479,6 +479,7 @@
       var ac = this.aQueue[this.aFeedIdx];
       if (this.started && ac.timestamp > posUs + 2.5e6) break;
       this.aFeedIdx++;
+      this._fedA = (this._fedA || 0) + 1;
       try { this.adec.decode(new EncodedAudioChunk(ac)); } catch (e) { this.adec = null; break; }
     }
     // Trim consumed chunks well behind the playhead.
@@ -498,6 +499,7 @@
 
   WCPlayer.prototype._onAudioData = function (data) {
     if (this.destroyed) { try { data.close(); } catch (e) {} return; }
+    this._aOut = (this._aOut || 0) + 1;
     this.audioOut.push(data);
     this._scheduleAudio();
   };
@@ -533,6 +535,7 @@
       var tsSec = data.timestamp / 1e6;
       var when = this.clockBaseCtx + (tsSec - this.clockBaseMedia);
       if (when < this.audioCtx.currentTime - 0.3) { // hopelessly late: drop
+        this._aDropped = (this._aDropped || 0) + 1;
         this.audioOut.shift(); try { data.close(); } catch (e) {} continue;
       }
       if (when > this.audioCtx.currentTime + 0.35) break; // schedule horizon
@@ -544,6 +547,7 @@
       src.buffer = buf;
       src.connect(this.gain);
       src.start(Math.max(when, this.audioCtx.currentTime));
+      this._aSched = (this._aSched || 0) + 1;
       this.sources.push(src);
       src.onended = function () {
         var i = self.sources.indexOf(src);

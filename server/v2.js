@@ -201,27 +201,60 @@ function registerV2(app, { ytDlp }) {
   }
   function parseVariantPlaylist(text, baseUrl) {
     let initUri = null;
-    const segments = [];
+    const segments = []; // {url, dur, start} — start = cumulative EXTINF
     let ended = false;
+    let mediaSequence = 0;
+    let pendingDur = null;
+    let cum = 0;
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (line.startsWith('#EXT-X-MAP:')) {
         const m = /URI="([^"]+)"/.exec(line);
         if (m) initUri = new URL(m[1], baseUrl).href;
+      } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        mediaSequence = parseInt(line.slice('#EXT-X-MEDIA-SEQUENCE:'.length), 10) || 0;
+      } else if (line.startsWith('#EXTINF:')) {
+        pendingDur = parseFloat(line.slice('#EXTINF:'.length)) || 0;
       } else if (line === '#EXT-X-ENDLIST') {
         ended = true;
       } else if (line && !line.startsWith('#')) {
-        segments.push(new URL(line, baseUrl).href);
+        const dur = pendingDur == null ? 6 : pendingDur;
+        segments.push({ url: new URL(line, baseUrl).href, dur, start: cum });
+        cum += dur;
+        pendingDur = null;
       }
     }
-    return { initUri, segments, ended };
+    return { initUri, segments, ended, mediaSequence, totalDur: cum };
+  }
+  // Where playback should enter this playlist for a resume/seek
+  // target. Two server shapes exist: a full-length playlist from
+  // segment 0 (Remux/Jellyfin — the first segment REQUEST decides
+  // where ffmpeg starts, so entering at segment 0 plays from the
+  // beginning no matter what StartTimeTicks said), and a playlist
+  // that already starts at the seek point (media sequence > 0).
+  // Returns the index of the first segment to send and its content
+  // start time, or null when the playlist has not grown far enough
+  // to tell yet.
+  function hlsEntryPoint(parsed, startSec) {
+    if (!parsed.segments.length) return null;
+    if (startSec <= 0 || parsed.mediaSequence > 0) {
+      return { index: 0, contentStart: parsed.mediaSequence > 0 ? startSec : 0 };
+    }
+    for (let i = 0; i < parsed.segments.length; i++) {
+      const seg = parsed.segments[i];
+      if (seg.start + seg.dur > startSec) return { index: i, contentStart: seg.start };
+    }
+    return parsed.ended
+      ? { index: parsed.segments.length - 1, contentStart: parsed.segments[parsed.segments.length - 1].start }
+      : null;
   }
   // Verify an HLS offer really carries fMP4 segments (not MPEG-TS):
   // fetch master -> variant, wait briefly for the init segment to
   // appear while the transcode session starts, sniff its magic.
   // Fetching the master also starts/pre-warms the session, which is
   // keyed by PlaySessionId and reused by the feeder.
-  async function verifyHlsFmp4(masterUrl, token) {
+
+  async function verifyHlsFmp4(masterUrl, token, startSec) {
     try {
       const master = await fetchTextAuth(masterUrl, token);
       const variantUrl = hlsVariantUrl(master.text, master.url);
@@ -242,14 +275,21 @@ function registerV2(app, { ytDlp }) {
             up.on('close', resolve);
           });
           const buf = Buffer.concat(chunks);
-          return buf.length >= 8 && buf.toString('latin1', 4, 8) === 'ftyp' ? 'fmp4' : 'not-fmp4';
+          if (!(buf.length >= 8 && buf.toString('latin1', 4, 8) === 'ftyp')) {
+            return { verdict: 'not-fmp4' };
+          }
+          const entry = hlsEntryPoint(parsed, startSec || 0);
+          console.log('[v2] hls verify mediaSeq=' + parsed.mediaSequence +
+            ' segments=' + parsed.segments.length + ' totalDur=' + Math.round(parsed.totalDur) +
+            's entry=' + (entry ? ('seg#' + entry.index + ' at ' + Math.round(entry.contentStart) + 's') : 'not-grown-yet'));
+          return { verdict: 'fmp4', contentStart: entry ? entry.contentStart : null };
         }
-        if (parsed.segments.length && !parsed.initUri) return 'ts-segments';
-        if (Date.now() > deadline) return 'no-init-yet';
+        if (parsed.segments.length && !parsed.initUri) return { verdict: 'ts-segments' };
+        if (Date.now() > deadline) return { verdict: 'no-init-yet' };
         await new Promise((r) => setTimeout(r, 1000));
       }
     } catch (e) {
-      return 'error:' + e.message.slice(0, 60);
+      return { verdict: 'error:' + e.message.slice(0, 60) };
     }
   }
   async function proxyHls(req, res, entry) {
@@ -293,10 +333,26 @@ function registerV2(app, { ytDlp }) {
           for await (const chunk of up) { if (!await writeAll(chunk)) break; }
           initSent = true;
         }
+        // Enter the playlist at the resume/seek target: on a
+        // full-length playlist the first segment requested is
+        // where the server starts ffmpeg, so segments before the
+        // target are never requested at all.
+        const entryPoint = hlsEntryPoint(parsed, entry.startSec || 0);
+        if (!entryPoint) {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
         let progressed = false;
-        for (const segUrl of parsed.segments) {
+        for (let i = entryPoint.index; i < parsed.segments.length; i++) {
           if (closed) break;
-          if (sentUris.has(segUrl)) continue;
+          const seg = parsed.segments[i];
+          if (sentUris.has(seg.url)) continue;
+          // runtimeTicks tells the server this segment's exact
+          // position (Jellyfin convention) so a transcode restart
+          // seeks precisely instead of approximating by index.
+          const segUrl = seg.url + (seg.url.includes('?') ? '&' : '?') +
+            'runtimeTicks=' + Math.round(seg.start * 1e7) +
+            '&actualSegmentLengthTicks=' + Math.round(seg.dur * 1e7);
           const { up } = await fetchUpstream(segUrl, {
             headers: entry.token ? { 'X-Emby-Token': entry.token } : {},
           });
@@ -307,10 +363,10 @@ function registerV2(app, { ytDlp }) {
             continue;
           }
           for await (const chunk of up) { if (!await writeAll(chunk)) break; }
-          sentUris.add(segUrl);
+          sentUris.add(seg.url);
           progressed = true;
         }
-        if (parsed.ended && parsed.segments.every((u) => sentUris.has(u))) break;
+        if (parsed.ended && parsed.segments.slice(entryPoint.index).every((s) => sentUris.has(s.url))) break;
         if (!progressed) await new Promise((r) => setTimeout(r, 1000));
       }
       console.log('[v2] hls feeder done sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
@@ -1001,10 +1057,12 @@ function registerV2(app, { ytDlp }) {
       // labels (see the container saga above): an HLS offer is
       // verified down to its init segment, a progressive offer by
       // its first bytes. Returns 'hls' | 'mp4' | <what was found>.
+      let hlsContentStart = null;
       const evaluateOffer = async (offerRel) => {
         if (/\.m3u8($|\?)/.test(offerRel)) {
-          const verdict = await verifyHlsFmp4(absolute(offerRel), client.token);
-          return verdict === 'fmp4' ? 'hls' : 'hls-' + verdict;
+          const v = await verifyHlsFmp4(absolute(offerRel), client.token, startSec);
+          if (v.verdict === 'fmp4') { hlsContentStart = v.contentStart; return 'hls'; }
+          return 'hls-' + v.verdict;
         }
         return sniffContainer(absolute(offerRel));
       };
@@ -1072,6 +1130,7 @@ function registerV2(app, { ytDlp }) {
           ? putMediaToken({
               kind: 'hls', url: withKey, mime: 'video/mp4', refresh: null,
               token: client.token, // segment fetches stay server-side
+              startSec,
             })
           : putMediaToken({
               url: withKey, mime: 'video/mp4',
@@ -1090,7 +1149,7 @@ function registerV2(app, { ytDlp }) {
         // client restarts playback at the target time (stream-info
         // &start=), and chunk timestamps shift by timeOffset.
         remux, hls, seekMode: (remux || hls) ? 'restart' : 'byte',
-        timeOffset: (remux || hls) ? startSec : 0,
+        timeOffset: remux ? startSec : hls ? (hlsContentStart != null ? hlsContentStart : startSec) : 0,
         // Jellyfin serves one combined (muxed) stream: a single track
         // entry carries both codecs; the client demuxes both from it.
         tracks: [{

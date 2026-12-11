@@ -159,14 +159,14 @@ function registerV2(app, { ytDlp }) {
   async function fetchUpstream(urlStr, { headers = {}, redirects = 3 } = {}) {
     let url = urlStr;
     for (;;) {
-      const { up } = await openUpstream(url, { headers });
+      const { req, up } = await openUpstream(url, { headers });
       if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location && redirects > 0) {
         redirects--;
         url = new URL(up.headers.location, url).href;
         up.resume();
         continue;
       }
-      return { up, url };
+      return { req, up, url };
     }
   }
   async function fetchTextAuth(urlStr, token) {
@@ -313,6 +313,8 @@ function registerV2(app, { ytDlp }) {
       const sentUris = new Set();
       let initSent = false;
       let failures = 0;
+      let loggedPlaylist = false;
+      let segLogCount = 0;
       for (;;) {
         if (closed) break;
         let parsed;
@@ -338,6 +340,13 @@ function registerV2(app, { ytDlp }) {
         // where the server starts ffmpeg, so segments before the
         // target are never requested at all.
         const entryPoint = hlsEntryPoint(parsed, entry.startSec || 0);
+        if (!loggedPlaylist) {
+          loggedPlaylist = true;
+          console.log('[v2] hls feeder playlist mediaSeq=' + parsed.mediaSequence +
+            ' segments=' + parsed.segments.length + ' ended=' + parsed.ended +
+            ' first=' + (parsed.segments[0] ? new URL(parsed.segments[0].url).pathname : '-') +
+            ' entry=' + (entryPoint ? ('seg#' + entryPoint.index + ' at ' + Math.round(entryPoint.contentStart) + 's') : 'not-grown-yet'));
+        }
         if (!entryPoint) {
           await new Promise((r) => setTimeout(r, 1000));
           continue;
@@ -353,9 +362,28 @@ function registerV2(app, { ytDlp }) {
           const segUrl = seg.url + (seg.url.includes('?') ? '&' : '?') +
             'runtimeTicks=' + Math.round(seg.start * 1e7) +
             '&actualSegmentLengthTicks=' + Math.round(seg.dur * 1e7);
-          const { up } = await fetchUpstream(segUrl, {
-            headers: entry.token ? { 'X-Emby-Token': entry.token } : {},
-          });
+          const segT0 = Date.now();
+          let up;
+          try {
+            // A segment request can hang while the server waits
+            // for ffmpeg; cap it and retry — the retry also
+            // re-triggers the server's restart check.
+            const fetched = await Promise.race([
+              fetchUpstream(segUrl, { headers: entry.token ? { 'X-Emby-Token': entry.token } : {} }),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('segment fetch timeout')), 25000)),
+            ]);
+            up = fetched.up;
+          } catch (e) {
+            console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+              ' fetch failed after ' + (Date.now() - segT0) + 'ms: ' + e.message + ' (retrying)');
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
+          if (segLogCount < 3) {
+            segLogCount++;
+            console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+              ' HTTP ' + up.statusCode + ' after ' + (Date.now() - segT0) + 'ms');
+          }
           if (up.statusCode < 200 || up.statusCode >= 300) {
             // Segment not ready yet (session still producing it);
             // retry on the next playlist poll.

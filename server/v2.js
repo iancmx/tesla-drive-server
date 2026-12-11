@@ -1537,8 +1537,18 @@ function registerV2(app, { ytDlp }) {
       body: JSON.stringify(body),
     });
     const ms = (info.MediaSources || [])[0] || {};
-    const rel = ms.DirectStreamUrl || ms.TranscodingUrl;
-    if (!rel) throw new Error('no progressive stream for subtitle extraction');
+    let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
+    if (!rel) {
+      // Direct-play offers often carry no URL: the client
+      // constructs the static stream URL itself.
+      const container = String(ms.Container || 'mkv').toLowerCase();
+      rel = '/Videos/' + id + '/stream.' + container + '?Static=true' +
+        '&MediaSourceId=' + encodeURIComponent(ms.Id || id) +
+        '&api_key=' + encodeURIComponent(client.keyForUrl || client.token);
+      console.log('[v2] jellyfin subtitle extract constructed static URL container=' + container +
+        ' supportsDirectPlay=' + !!ms.SupportsDirectPlay + ' supportsDirectStream=' + !!ms.SupportsDirectStream +
+        ' supportsTranscoding=' + !!ms.SupportsTranscoding);
+    }
     const url = new URL(rel, client.baseUrl).toString();
     console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index +
       ' via ffmpeg direct=' + !!ms.DirectStreamUrl + ' path=' + new URL(url).pathname);

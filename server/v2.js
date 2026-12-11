@@ -1515,6 +1515,53 @@ function registerV2(app, { ytDlp }) {
     return cues.sort((a, b) => a.start - b.start);
   }
 
+  async function extractEmbeddedSubtitles(client, id, index) {
+    const body = {
+      UserId: client.userId, IsPlayback: true, AutoOpenLiveStream: true,
+      DeviceProfile: {
+        Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
+        DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
+        TranscodingProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video', Protocol: 'http', Context: 'Streaming', MaxAudioChannels: '2' }],
+        CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
+      },
+    };
+    const info = await fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
+      method: 'POST',
+      headers: { ...jfHeaders(client), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const ms = (info.MediaSources || [])[0] || {};
+    const rel = ms.TranscodingUrl || ms.DirectStreamUrl;
+    if (!rel) throw new Error('no progressive stream for subtitle extraction');
+    const url = new URL(rel, client.baseUrl).toString();
+    console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index + ' via ffmpeg');
+    const started = Date.now();
+    const text = await new Promise((resolve, reject) => {
+      const ff = spawn(process.env.FFMPEG || 'ffmpeg', [
+        '-hide_banner', '-loglevel', 'error',
+        '-i', url,
+        '-map', '0:' + index,
+        '-f', 'webvtt', 'pipe:1',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks = [];
+      let size = 0;
+      let errTail = '';
+      const killer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 180000);
+      ff.stdout.on('data', (c) => { size += c.length; if (size <= 8 * 1024 * 1024) chunks.push(c); });
+      ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-300); });
+      ff.on('error', (e) => { clearTimeout(killer); reject(e); });
+      ff.on('close', (code) => {
+        clearTimeout(killer);
+        if (code === 0 || chunks.length) resolve(Buffer.concat(chunks).toString('utf8'));
+        else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + errTail.trim().slice(0, 160)));
+      });
+    });
+    const cues = parseVttCues(text);
+    console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index +
+      ' cues=' + cues.length + ' in ' + Math.round((Date.now() - started) / 1000) + 's');
+    return cues;
+  }
+
   app.get('/api/v2/jellyfin/subtitle', async (req, res) => {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
@@ -1558,6 +1605,17 @@ function registerV2(app, { ytDlp }) {
             console.log('[v2] jellyfin subtitle id=' + id.slice(0, 8) + ' index=' + index +
               ' via ' + new URL(a.url).pathname.split('/').slice(-2).join('/') + ' FAILED ' + e.message.slice(0, 80));
           }
+        }
+        if (!cues || !cues.length) {
+          // Embedded subtitles on a remote (debrid) source are
+          // never extracted by the server — its subtitle endpoint
+          // 404s by design, and phone clients only see them
+          // because mpv demuxes the embedded track itself. Our
+          // equivalent: pull the progressive stream (Matroska
+          // bytes carrying every track) and extract the subtitle
+          // track with ffmpeg here. Reads much of the file, so
+          // cues are cached; first selection may take a while.
+          cues = await extractEmbeddedSubtitles(client, id, parseInt(index, 10));
         }
         if (!cues || !cues.length) throw lastErr || new Error('no cues parsed');
         jfCueCache.set(cacheKey, cues);

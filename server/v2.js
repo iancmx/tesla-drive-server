@@ -1486,6 +1486,34 @@ function registerV2(app, { ytDlp }) {
     return cues;
   }
   const jfCueCache = new Map();
+  const jfCueInflight = new Map(); // cacheKey -> Promise<cues>
+  // Extracting embedded subtitles from a remote source takes ~a
+  // minute of reading the file, and update.sh restarts the
+  // container on every deploy — an in-memory cache would repay
+  // that minute after every redeploy. Persist cues next to the
+  // Jellyfin sessions file (same directory logic).
+  const jfCueCacheFile = path.join(path.dirname(jfSessionsFile), 'jellyfin-subtitle-cache.json');
+  function jfSaveCueCache() {
+    try {
+      const obj = {};
+      for (const [k, cues] of jfCueCache) obj[k] = cues;
+      fs.mkdirSync(path.dirname(jfCueCacheFile), { recursive: true });
+      fs.writeFileSync(jfCueCacheFile, JSON.stringify(obj), { mode: 0o600 });
+    } catch (e) { console.error('[v2] jellyfin subtitle cache save failed: ' + e.message); }
+  }
+  (function jfLoadCueCache() {
+    try {
+      if (!fs.existsSync(jfCueCacheFile)) return;
+      const obj = JSON.parse(fs.readFileSync(jfCueCacheFile, 'utf8'));
+      for (const [k, cues] of Object.entries(obj || {})) {
+        if (!Array.isArray(cues) || !cues.length) continue;
+        if (!cues.every((c) => c && Number.isFinite(c.start) && Number.isFinite(c.dur) && typeof c.text === 'string')) continue;
+        jfCueCache.set(k, cues);
+      }
+      while (jfCueCache.size > 24) jfCueCache.delete(jfCueCache.keys().next().value);
+      if (jfCueCache.size) console.log('[v2] jellyfin restored ' + jfCueCache.size + ' subtitle track(s) from disk');
+    } catch (e) { /* missing or corrupt file: start empty */ }
+  })();
   // Minimal ASS/SSA Dialogue parser: enough for cue timing and
   // plain text (styling tags stripped, \\N -> newline).
   function parseAssCues(text) {
@@ -1591,7 +1619,11 @@ function registerV2(app, { ytDlp }) {
     if (!id || !ms || !/^\d+$/.test(index)) return res.status(400).json({ ok: false, error: 'id, ms and index required' });
     const cacheKey = id + '|' + ms + '|' + index;
     try {
-      if (!jfCueCache.has(cacheKey)) {
+      if (!jfCueCache.has(cacheKey) && !jfCueInflight.has(cacheKey)) {
+        // One load per track at a time: extraction reads much of
+        // the file, so repeated selections while it runs must
+        // share the same promise, not spawn parallel ffmpeg reads.
+        jfCueInflight.set(cacheKey, (async () => {
         // Route shapes differ across servers/versions: canonical
         // Jellyfin carries a start-position segment
         // (.../Subtitles/{index}/0/Stream.vtt), some builds only
@@ -1615,7 +1647,7 @@ function registerV2(app, { ytDlp }) {
         let lastErr = null;
         for (const a of attempts) {
           try {
-            const text = await fetchTextHeaders(a.url, jfHeaders(client));
+            const { text } = await fetchTextHeaders(a.url, jfHeaders(client));
             cues = a.parse(text);
             console.log('[v2] jellyfin subtitle id=' + id.slice(0, 8) + ' index=' + index +
               ' via ' + new URL(a.url).pathname.split('/').slice(-2).join('/') + ' cues=' + cues.length);
@@ -1640,8 +1672,12 @@ function registerV2(app, { ytDlp }) {
         if (!cues || !cues.length) throw lastErr || new Error('no cues parsed');
         jfCueCache.set(cacheKey, cues);
         if (jfCueCache.size > 24) jfCueCache.delete(jfCueCache.keys().next().value);
+        jfSaveCueCache();
+        return cues;
+        })().finally(() => jfCueInflight.delete(cacheKey)));
       }
-      res.json({ ok: true, cues: jfCueCache.get(cacheKey) });
+      const cues = jfCueCache.get(cacheKey) || await jfCueInflight.get(cacheKey);
+      res.json({ ok: true, cues });
     } catch (e) { jfErr(res)(e); }
   });
 

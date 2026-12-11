@@ -1208,7 +1208,7 @@ main{padding:14px 18px 30px}
   // The server lists caption tracks in stream-info and normalizes the
   // chosen track to plain cues; the client just renders the active cue
   // over the canvas, driven by the player's clock.
-  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null;
+  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null, ccLoading = false;
   // Subtitle timing offset (seconds, + = cues shown later).
   // Position is now exact after skips, so any remaining desync
   // is a shifted subtitle stream in the source; every real
@@ -1258,7 +1258,7 @@ main{padding:14px 18px 30px}
     ccLoadOffset();
     var tracks = (info && info.captions) || [];
     var btn = $('btnCC'), sel = $('ccLang');
-    ccCues = null; ccEnabled = false; ccLastText = null;
+    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false;
     btn.setAttribute('aria-pressed', 'false');
     if (!tracks.length) { btn.disabled = true; sel.hidden = true; sel.innerHTML = ''; updateCcOverlay(); return; }
     btn.disabled = false;
@@ -1303,12 +1303,23 @@ main{padding:14px 18px 30px}
   function loadCues(track) {
     var seq = ++ccLoadSeq;
     ccCues = null;
+    ccLoading = false;
+    // Embedded Jellyfin subtitles can take ~a minute to extract
+    // on first selection; say so instead of showing nothing.
+    // Delayed so fast (YouTube/cached) loads don't flash it.
+    setTimeout(function () {
+      if (seq !== ccLoadSeq || ccCues) return;
+      ccLoading = true;
+      updateCcOverlay();
+    }, 800);
     fetch(withKey(track.url)).then(function (r) { return r.json(); }).then(function (data) {
       if (seq !== ccLoadSeq) return;
+      ccLoading = false;
       ccCues = (data && data.ok && data.cues) || null;
       updateCcOverlay();
     }).catch(function () {
       if (seq !== ccLoadSeq) return;
+      ccLoading = false;
       ccCues = null;
       updateCcOverlay();
     });
@@ -1318,7 +1329,8 @@ main{padding:14px 18px 30px}
     var ov = $('ccOverlay');
     if (!ov) return;
     var text = '';
-    if (ccEnabled && ccCues && wcPlayer) {
+    if (ccEnabled && ccLoading && !ccCues) text = 'Loading subtitles…';
+    else if (ccEnabled && ccCues && wcPlayer) {
       var c = cueAt(ccCues, wcPlayer.position() - ccOffsetSec);
       if (c) text = c.text;
     }
@@ -1330,7 +1342,7 @@ main{padding:14px 18px 30px}
 
   function resetCaptions() {
     ccLoadSeq++;
-    ccCues = null; ccEnabled = false; ccLastText = null;
+    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false;
     var ov = $('ccOverlay');
     if (ov) { ov.hidden = true; ov.textContent = ''; }
     var btn = $('btnCC'), sel = $('ccLang');

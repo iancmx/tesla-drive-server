@@ -364,6 +364,11 @@ main{padding:14px 18px 30px}
       <input type="range" id="vol" min="0" max="100" value="100">
       <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
       <select id="ccLang" aria-label="Caption language" hidden></select>
+      <span id="ccOffsetWrap" hidden>
+        <button class="btn" id="ccOffMinus" aria-label="Subtitles earlier">&#8722;0.5s</button>
+        <span id="ccOffVal" style="min-width:52px;text-align:center;display:inline-block">CC 0.0s</span>
+        <button class="btn" id="ccOffPlus" aria-label="Subtitles later">+0.5s</button>
+      </span>
       <select id="audioSel" aria-label="Audio track" hidden></select>
       <select id="qualityWatch" aria-label="Quality">
         <option value="360">360p</option>
@@ -1204,6 +1209,30 @@ main{padding:14px 18px 30px}
   // chosen track to plain cues; the client just renders the active cue
   // over the canvas, driven by the player's clock.
   var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null;
+  // Subtitle timing offset (seconds, + = cues shown later).
+  // Position is now exact after skips, so any remaining desync
+  // is a shifted subtitle stream in the source; every real
+  // Jellyfin client ships this adjustment. Persisted per item.
+  var ccOffsetSec = 0;
+  function ccOffsetKey() { return 'ccOffset:' + (cur ? (cur.provider || 'yt') + ':' + cur.id : ''); }
+  function ccLoadOffset() {
+    ccOffsetSec = 0;
+    try { ccOffsetSec = parseFloat(localStorage.getItem(ccOffsetKey())) || 0; } catch (e) {}
+    ccRenderOffset();
+  }
+  function ccRenderOffset() {
+    var v = $('ccOffVal');
+    if (v) v.textContent = 'CC ' + (ccOffsetSec > 0 ? '+' : '') + ccOffsetSec.toFixed(1) + 's';
+    var w = $('ccOffsetWrap');
+    if (w) w.hidden = !ccEnabled;
+  }
+  function ccNudgeOffset(d) {
+    ccOffsetSec = Math.round((ccOffsetSec + d) * 10) / 10;
+    try { localStorage.setItem(ccOffsetKey(), String(ccOffsetSec)); } catch (e) {}
+    ccRenderOffset();
+    ccLastText = null;
+    updateCcOverlay();
+  }
 
   function cueAt(cues, t) {
     if (!cues || !cues.length) return null;
@@ -1226,6 +1255,7 @@ main{padding:14px 18px 30px}
   function ccTrackKey(tr) { return tr.key || (tr.lang + '|' + (tr.auto ? 'auto' : 'manual')); }
 
   function setupCaptions(info) {
+    ccLoadOffset();
     var tracks = (info && info.captions) || [];
     var btn = $('btnCC'), sel = $('ccLang');
     ccCues = null; ccEnabled = false; ccLastText = null;
@@ -1289,7 +1319,7 @@ main{padding:14px 18px 30px}
     if (!ov) return;
     var text = '';
     if (ccEnabled && ccCues && wcPlayer) {
-      var c = cueAt(ccCues, wcPlayer.position());
+      var c = cueAt(ccCues, wcPlayer.position() - ccOffsetSec);
       if (c) text = c.text;
     }
     if (text === ccLastText) return;
@@ -1306,13 +1336,18 @@ main{padding:14px 18px 30px}
     var btn = $('btnCC'), sel = $('ccLang');
     if (btn) { btn.disabled = true; btn.setAttribute('aria-pressed', 'false'); }
     if (sel) { sel.hidden = true; sel.innerHTML = ''; }
+    var ow = $('ccOffsetWrap');
+    if (ow) ow.hidden = true;
   }
+  $('ccOffMinus').onclick = function () { ccNudgeOffset(-0.5); };
+  $('ccOffPlus').onclick = function () { ccNudgeOffset(0.5); };
 
   $('btnCC').onclick = function () {
     if ($('btnCC').disabled) return;
     ccEnabled = !ccEnabled;
     $('btnCC').setAttribute('aria-pressed', ccEnabled ? 'true' : 'false');
     $('ccLang').hidden = !ccEnabled;
+    ccRenderOffset();
     if (ccEnabled) {
       var sel = $('ccLang');
       var tr = (wcInfo && wcInfo.captions || []).filter(function (t) { return ccTrackKey(t) === sel.value; })[0];

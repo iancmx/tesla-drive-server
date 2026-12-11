@@ -579,10 +579,22 @@
       var buf;
       try { buf = this._toBuffer(data); } catch (e) { try { data.close(); } catch (e2) {} continue; }
       try { data.close(); } catch (e) {}
+      // Gapless chaining: place each buffer exactly where the
+      // previous one ends instead of at its raw timestamp.
+      // Container timestamps jitter by a few ms (Matroska-sourced
+      // audio especially); scheduling by timestamp turns that
+      // jitter into tiny gaps/overlaps heard as clicks. Only
+      // resync to the timestamp when the chain has drifted far
+      // from it (seek, stall, segment discontinuity).
+      if (this._nextAudioCtx != null && Math.abs(when - this._nextAudioCtx) < 0.25) {
+        when = this._nextAudioCtx;
+      }
+      when = Math.max(when, this.audioCtx.currentTime);
       var src = this.audioCtx.createBufferSource();
       src.buffer = buf;
       src.connect(this.gain);
-      src.start(Math.max(when, this.audioCtx.currentTime));
+      src.start(when);
+      this._nextAudioCtx = when + buf.duration;
       this._aSched = (this._aSched || 0) + 1;
       this.sources.push(src);
       src.onended = function () {
@@ -619,6 +631,7 @@
       // Resume the clock from the frozen position.
       this.clockBaseMedia = this.pausedPos;
       this.clockBaseCtx = this._nowSec();
+      this._nextAudioCtx = null;
       this._scheduleAudio();
     }
     this._pumpDecoders();
@@ -834,6 +847,7 @@
         this.started = true;
         this.clockBaseMedia = this.frames[0].timestamp / 1e6;
         this.clockBaseCtx = this._nowSec();
+        this._nextAudioCtx = null;
         this.pausedPos = this.clockBaseMedia;
         if (this.hooks.onFirstFrame) this.hooks.onFirstFrame();
         this._scheduleAudio();

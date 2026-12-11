@@ -704,16 +704,20 @@ function registerV2(app, { ytDlp }) {
         headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, ...(extra || {}) }),
       });
-      // The player demuxes MP4 only. When the source codecs are
-      // compatible Jellyfin prefers a cheap remux and keeps the
-      // SOURCE container — an MKV library then serves
-      // video/x-matroska despite the mp4-only profile, and the
-      // player buffers forever on bytes it cannot parse (seen live
-      // 2026-12-10). Worse, the PlaybackInfo metadata can CLAIM
-      // mp4 (TranscodingContainer echoes the profile) while the
-      // bytes are Matroska — so the stream URL's extension, which
-      // Jellyfin generates from the real output container, is the
-      // ground truth here, not the metadata fields.
+      // The player demuxes MP4 only, and Jellyfin's offers cannot
+      // be trusted on paper: seen live 2026-12-10, three attempts
+      // in a row, PlaybackInfo metadata AND the stream URL both
+      // said mp4 while the served bytes were Matroska (an MKV
+      // library remuxed into its source container), and the player
+      // buffered forever on bytes it cannot parse. So every offer
+      // is verified against the actual first bytes before it is
+      // handed to the player, escalating until the bytes really
+      // are MP4:
+      //   1. normal ask
+      //   2. re-ask with direct play/stream disabled (forces a
+      //      true transcode instead of a stream-copy remux)
+      //   3. rewrite the stream URL extension to .mp4 (Jellyfin's
+      //      stream endpoint keys the output container off it)
       const streamContainer = (m) => String((m && (m.TranscodingContainer || m.Container)) || '').toLowerCase();
       const urlExt = (u) => {
         try {
@@ -721,48 +725,75 @@ function registerV2(app, { ytDlp }) {
           return m ? m[1].toLowerCase() : '';
         } catch (e) { return ''; }
       };
-      const MP4_EXTS = ['mp4', 'm4v', 'mov'];
-      const usableMp4 = (m) => {
-        if (!m) return false;
-        const url = m.DirectStreamUrl || m.TranscodingUrl || '';
-        if (/\.m3u8($|\?)/.test(url)) return false;
-        const ext = urlExt(url);
-        if (ext) return MP4_EXTS.includes(ext);
-        return MP4_EXTS.includes(streamContainer(m));
+      const absolute = (rel) => {
+        const abs = rel.startsWith('http') ? rel : client.baseUrl + rel;
+        const sep = abs.includes('?') ? '&' : '?';
+        return client.keyForUrl && !/api_key=/i.test(abs) ? abs + sep + 'api_key=' + encodeURIComponent(client.keyForUrl) : abs;
+      };
+      // Read just enough of the stream to identify the container
+      // from its magic bytes, then hang up. For a transcode URL
+      // this briefly starts ffmpeg; Jellyfin stops it when the
+      // connection drops, and the real playback request starts
+      // its own.
+      const sniffContainer = async (url) => {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 20000);
+        try {
+          const r = await fetch(url, { headers: { Range: 'bytes=0-65535' }, signal: ctl.signal, redirect: 'follow' });
+          if (!r.ok && r.status !== 206) return 'http-' + r.status;
+          const reader = r.body.getReader();
+          let buf = Buffer.alloc(0);
+          while (buf.length < 16) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf = Buffer.concat([buf, Buffer.from(value)]);
+            if (buf.length > 262144) break;
+          }
+          ctl.abort();
+          if (buf.length >= 8 && buf.toString('latin1', 4, 8) === 'ftyp') return 'mp4';
+          if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'matroska';
+          if (buf.toString('latin1', 0, 7) === '#EXTM3U') return 'hls';
+          return 'unknown:' + buf.toString('hex', 0, Math.min(8, buf.length));
+        } catch (e) {
+          return 'error:' + e.message.slice(0, 60);
+        } finally {
+          clearTimeout(timer);
+        }
       };
       let info = await askPlaybackInfo();
       let ms = (info.MediaSources || [])[0];
       if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
       let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
-      if (!usableMp4(ms)) {
-        console.log('[v2] jellyfin stream-info id=' + id + ' offered container=' + (streamContainer(ms) || '?') +
-          ' ext=' + (urlExt(rel || '') || '?') + ' — re-asking with direct play/stream disabled to force mp4 transcode');
+      if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
+      let sniffed = await sniffContainer(absolute(rel));
+      console.log('[v2] jellyfin stream-info id=' + id + ' offer1 container=' + (streamContainer(ms) || '?') +
+        ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed);
+      if (sniffed !== 'mp4') {
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
         ms = (info.MediaSources || [])[0];
         if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
         rel = ms.DirectStreamUrl || ms.TranscodingUrl;
-        if (!usableMp4(ms)) {
-          // Last lever: Jellyfin's stream endpoint keys the output
-          // container off the URL extension, so asking the same
-          // transcode URL as .mp4 makes it produce MP4.
-          const ext = urlExt(rel || '');
-          if (rel && ext && !MP4_EXTS.includes(ext)) {
-            const rewritten = rel.replace(new RegExp('\\.' + ext + '(\\?|$)', 'i'), '.mp4$1');
-            console.log('[v2] jellyfin stream-info id=' + id + ' forced offer still ext=' + ext + ' — rewriting stream URL extension to .mp4');
-            rel = rewritten;
-          } else {
-            console.error('[v2] jellyfin stream-info id=' + id + ' still not mp4 after forced transcode (container=' + (streamContainer(ms) || '?') + ' ext=' + (ext || '?') + ')');
-            return res.status(422).json({
-              ok: false, error: 'unsupported-container',
-              detail: 'Jellyfin offered a ' + (ext || streamContainer(ms) || 'unknown') + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
-            });
-          }
+        if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
+        sniffed = await sniffContainer(absolute(rel));
+        console.log('[v2] jellyfin stream-info id=' + id + ' offer2(forced) container=' + (streamContainer(ms) || '?') +
+          ' ext=' + (urlExt(rel) || '?') + ' bytes=' + sniffed);
+      }
+      if (sniffed !== 'mp4') {
+        const ext = urlExt(rel);
+        if (ext && ext !== 'mp4') {
+          rel = rel.replace(new RegExp('\\.' + ext + '(\\?|$)', 'i'), '.mp4$1');
+          sniffed = await sniffContainer(absolute(rel));
+          console.log('[v2] jellyfin stream-info id=' + id + ' offer3(ext-rewrite) bytes=' + sniffed);
         }
       }
-      if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
-      const abs = rel.startsWith('http') ? rel : client.baseUrl + rel;
-      const sep = abs.includes('?') ? '&' : '?';
-      const withKey = client.keyForUrl && !/api_key=/.test(abs) ? abs + sep + 'api_key=' + encodeURIComponent(client.keyForUrl) : abs;
+      if (sniffed !== 'mp4') {
+        console.error('[v2] jellyfin stream-info id=' + id + ' no MP4 stream obtainable (bytes=' + sniffed + ')');
+        return res.status(422).json({
+          ok: false, error: 'unsupported-container',
+          detail: 'Jellyfin keeps serving a ' + sniffed + ' stream; the player needs MP4. Check that transcoding is enabled on the Jellyfin server.',
+        });
+      }
+      const withKey = absolute(rel);
       const tok = putMediaToken({
         url: withKey, mime: 'video/mp4',
         refresh: null, // PlaybackInfo URLs are session-scoped; a 403 surfaces to the client, which re-asks for stream-info.

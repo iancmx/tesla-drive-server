@@ -1318,6 +1318,9 @@ function registerV2(app, { ytDlp }) {
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
     try {
       const it = await jfGet(client, '/Users/' + client.userId + '/Items/' + encodeURIComponent(id));
+      const detStreams = ((it.MediaSources || [])[0] || {}).MediaStreams || [];
+      console.log('[v2] jellyfin detail id=' + id.slice(0, 8) + ' streams=[' +
+        detStreams.map((st) => st.Type + ':' + st.Index + '/' + (st.Codec || '?') + '/' + (st.Language || '-')).join(' ') + ']');
       res.json({ ok: true, item: mapJfDetail(it) });
     } catch (e) { jfErr(res)(e); }
   });

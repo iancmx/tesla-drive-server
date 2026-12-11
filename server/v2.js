@@ -947,6 +947,8 @@ function registerV2(app, { ytDlp }) {
         Fields: 'RunTimeTicks,SeriesName,IndexNumber,ParentIndexNumber',
       });
       const r = await jfGet(client, '/Users/' + client.userId + '/Items/Resume?' + q.toString());
+      console.log('[v2] jellyfin resume items=' + ((r.Items || []).length) +
+        ' [' + (r.Items || []).map((i) => String(i.Name || i.Id).slice(0, 24)).join(' | ') + ']');
       res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) {
       console.error('[v2] jellyfin resume failed: ' + e.message);
@@ -1218,7 +1220,7 @@ function registerV2(app, { ytDlp }) {
     if (!itemId || !/^(start|progress|stop)$/.test(event)) return res.status(400).json({ ok: false, error: 'bad progress report' });
     const path = event === 'start' ? '/Sessions/Playing' : event === 'stop' ? '/Sessions/Playing/Stopped' : '/Sessions/Playing/Progress';
     try {
-      await fetchJson(client.baseUrl + path, {
+      const up = await fetchJson(client.baseUrl + path, {
         method: 'POST',
         headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1229,8 +1231,11 @@ function registerV2(app, { ytDlp }) {
           CanSeek: true,
         }),
       });
+      console.log('[v2] jellyfin progress ' + event + ' item=' + itemId.slice(0, 8) +
+        ' pos=' + Math.round(Number(b.positionSec) || 0) + 's upstream=' + JSON.stringify(up).slice(0, 80));
       res.json({ ok: true });
     } catch (e) {
+      console.log('[v2] jellyfin progress ' + event + ' item=' + itemId.slice(0, 8) + ' FAILED: ' + e.message.slice(0, 120));
       res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 120) });
     }
   });

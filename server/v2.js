@@ -1729,7 +1729,10 @@ function registerV2(app, { ytDlp }) {
         client_id: YT_OAUTH_ID,
         scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
       });
-      if (!r.json || !r.json.device_code) throw new Error('device code request failed (' + r.status + ')');
+      if (!r.json || !r.json.device_code) {
+        const gErr = r.json && (r.json.error_description || r.json.error);
+        throw new Error('device code request failed (' + r.status + (gErr ? ': ' + gErr : '') + ')');
+      }
       const flow = crypto.randomBytes(12).toString('base64url');
       ytFlows.set(flow, {
         deviceCode: r.json.device_code,

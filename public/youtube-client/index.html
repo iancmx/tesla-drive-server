@@ -825,7 +825,30 @@ main{padding:14px 18px 30px}
     setBufferingUI(false);
   }
 
+  // Redeploy detection: the page is long-lived (car browser), so
+  // after a server update it can keep running yesterday's client
+  // code — which has bitten twice (stale player, stale audio
+  // config). Remember the server boot id at load; if it changes,
+  // reload once to pick up the new client.
+  var serverBoot = null;
+  function checkServerBoot() {
+    fetch(withKey('/healthz')).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.boot) return;
+      if (!serverBoot) { serverBoot = d.boot; return; }
+      if (d.boot !== serverBoot) {
+        try {
+          if (sessionStorage.getItem('tdBootReload') === d.boot) return;
+          sessionStorage.setItem('tdBootReload', d.boot);
+        } catch (e) {}
+        location.reload();
+      }
+    }).catch(function () {});
+  }
+  checkServerBoot();
+  setInterval(checkServerBoot, 60000);
+
   function startPlayback(it, startSec, autoResume) {
+    checkServerBoot();
     var token = ++playSeq;
     teardownStreams();
     cur = it; curId = it.id;

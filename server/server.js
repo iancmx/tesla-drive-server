@@ -190,7 +190,8 @@ const LOCKED_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 
 // Liveness probe for the Docker healthcheck — deliberately outside the
 // gate so an enabled gate doesn't read as a dead container.
-app.get('/healthz', (req, res) => { res.json({ ok: true }); });
+const BOOT_ID = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+app.get('/healthz', (req, res) => { res.json({ ok: true, boot: BOOT_ID }); });
 
 if (ACCESS_TOKEN) {
   app.use((req, res, next) => {

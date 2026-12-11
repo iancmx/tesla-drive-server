@@ -1542,9 +1542,12 @@ function registerV2(app, { ytDlp }) {
       // Direct-play offers often carry no URL: the client
       // constructs the static stream URL itself.
       const container = String(ms.Container || 'mkv').toLowerCase();
-      rel = '/Videos/' + id + '/stream.' + container + '?Static=true' +
-        '&MediaSourceId=' + encodeURIComponent(ms.Id || id) +
-        '&api_key=' + encodeURIComponent(client.keyForUrl || client.token);
+      const dash = (v) => /^[0-9a-f]{32}$/i.test(v)
+        ? v.slice(0, 8) + '-' + v.slice(8, 12) + '-' + v.slice(12, 16) + '-' + v.slice(16, 20) + '-' + v.slice(20)
+        : v;
+      rel = '/Videos/' + dash(id) + '/stream.' + container + '?Static=true' +
+        '&MediaSourceId=' + encodeURIComponent(dash(ms.Id || id)) +
+        '&ApiKey=' + encodeURIComponent(client.keyForUrl || client.token);
       console.log('[v2] jellyfin subtitle extract constructed static URL container=' + container +
         ' supportsDirectPlay=' + !!ms.SupportsDirectPlay + ' supportsDirectStream=' + !!ms.SupportsDirectStream +
         ' supportsTranscoding=' + !!ms.SupportsTranscoding);
@@ -1565,12 +1568,12 @@ function registerV2(app, { ytDlp }) {
       let errTail = '';
       const killer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 180000);
       ff.stdout.on('data', (c) => { size += c.length; if (size <= 8 * 1024 * 1024) chunks.push(c); });
-      ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-300); });
+      ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-1200); });
       ff.on('error', (e) => { clearTimeout(killer); reject(e); });
       ff.on('close', (code) => {
         clearTimeout(killer);
         if (code === 0 || chunks.length) resolve(Buffer.concat(chunks).toString('utf8'));
-        else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + errTail.trim().slice(0, 160)));
+        else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + errTail.trim().replace(/api_key=[^&\s]+/gi, 'api_key=<redacted>').slice(-600)));
       });
     });
     const cues = parseVttCues(text);

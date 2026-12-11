@@ -1520,7 +1520,13 @@ function registerV2(app, { ytDlp }) {
         // (.../Subtitles/{index}/0/Stream.vtt), some builds only
         // accept that form, and ASS tracks may only serve native
         // .ass. Try in order, log each attempt.
-        const base = client.baseUrl + '/Videos/' + encodeURIComponent(id) + '/' + encodeURIComponent(ms) +
+        // The subtitle handler parses both ids as UUIDs; the
+        // undashed form the client carries 404s there even
+        // though other routes accept it. Re-dash 32-hex ids.
+        const dashUuid = (v) => /^[0-9a-f]{32}$/i.test(v)
+          ? v.slice(0, 8) + '-' + v.slice(8, 12) + '-' + v.slice(12, 16) + '-' + v.slice(16, 20) + '-' + v.slice(20)
+          : v;
+        const base = client.baseUrl + '/Videos/' + encodeURIComponent(dashUuid(id)) + '/' + encodeURIComponent(dashUuid(ms)) +
           '/Subtitles/' + index;
         const attempts = [
           { url: base + '/0/Stream.vtt', parse: parseVttCues },

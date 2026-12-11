@@ -871,7 +871,13 @@ function registerV2(app, { ytDlp }) {
       year: it.ProductionYear || null,
       duration: it.RunTimeTicks ? Math.round(it.RunTimeTicks / 1e7) : null,
       imageTag: (it.ImageTags && it.ImageTags.Primary) || null,
+      thumbTag: (it.ImageTags && it.ImageTags.Thumb) || null,
       backdropTag: (it.BackdropImageTags && it.BackdropImageTags[0]) || null,
+      // Episodes rarely carry their own backdrop; it lives on the
+      // series. Continue Watching / Next Up are episode shelves,
+      // so without the parent fallback their cards have no art.
+      parentBackdropTag: (it.ParentBackdropImageTags && it.ParentBackdropImageTags[0]) || null,
+      parentBackdropId: it.ParentBackdropItemId || null,
       played: !!ud.Played,
       playedPct: typeof ud.PlayedPercentage === 'number' ? Math.round(ud.PlayedPercentage) : null,
       resumeSec: ud.PlaybackPositionTicks ? Math.round(ud.PlaybackPositionTicks / 1e7) : null,

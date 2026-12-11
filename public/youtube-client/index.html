@@ -1691,10 +1691,20 @@ main{padding:14px 18px 30px}
     d.className = 'pcard' + (wide ? ' wide' : '');
     var art = document.createElement('div');
     art.className = 'part' + (wide ? ' wide' : '');
-    var tag = wide ? it.backdropTag : it.imageTag;
-    if (tag) {
+    // Wide cards prefer backdrop art, but episodes usually only
+    // have it via the series (parent backdrop), and some items
+    // only have a thumb or poster — fall through in that order
+    // rather than rendering an empty card.
+    var artPick = null;
+    if (wide && it.backdropTag) artPick = { id: it.id, type: 'Backdrop' };
+    else if (wide && it.parentBackdropTag && it.parentBackdropId) artPick = { id: it.parentBackdropId, type: 'Backdrop' };
+    else if (wide && it.thumbTag) artPick = { id: it.id, type: 'Thumb' };
+    else if (it.imageTag) artPick = { id: it.id, type: 'Primary' };
+    else if (it.thumbTag) artPick = { id: it.id, type: 'Thumb' };
+    else if (it.backdropTag) artPick = { id: it.id, type: 'Backdrop' };
+    if (artPick) {
       var img = document.createElement('img'); img.alt = ''; img.loading = 'lazy';
-      img.src = withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(it.id) + '&type=' + (wide ? 'Backdrop' : 'Primary') + '&maxWidth=' + (wide ? 640 : 342)));
+      img.src = withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(artPick.id) + '&type=' + artPick.type + '&maxWidth=' + (wide ? 640 : 342)));
       art.appendChild(img);
     }
     if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) {

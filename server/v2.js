@@ -1036,7 +1036,19 @@ function registerV2(app, { ytDlp }) {
           // stream-copied by the server and flattened back into one
           // fragmented MP4 by the media endpoint.
           TranscodingProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video', Protocol: 'hls', Context: 'Streaming', MaxAudioChannels: '2' }],
-          CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
+          CodecProfiles: [], ContainerProfiles: [],
+          // Declare external subtitle delivery: an empty
+          // SubtitleProfiles list tells the server we cannot
+          // take subtitles at all, and it may omit them from
+          // the offer (seen live: a title with subtitles
+          // offered no subtitle choices). We fetch them as
+          // WebVTT through the subtitle endpoint.
+          SubtitleProfiles: [
+            { Format: 'vtt', Method: 'External' },
+            { Format: 'srt', Method: 'External' },
+            { Format: 'ass', Method: 'External' },
+            { Format: 'ssa', Method: 'External' },
+          ],
         },
       };
       const askPlaybackInfo = (extra) => fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
@@ -1185,6 +1197,8 @@ function registerV2(app, { ytDlp }) {
             });
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
+      console.log('[v2] jellyfin streams id=' + id.slice(0, 8) + ' [' +
+        msStreams.map((st) => st.Type + ':' + st.Index + '/' + (st.Codec || '?') + '/' + (st.Language || '-')).join(' ') + ']');
       console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
         ' container=' + (streamContainer(ms) || '?') +
         ' path=' + (() => { try { return new URL(withKey).pathname; } catch (e) { return '?'; } })());

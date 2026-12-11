@@ -174,9 +174,10 @@ function registerV2(app, { ytDlp }) {
     }
   }
   async function fetchTextAuth(urlStr, token) {
-    const { up, url } = await fetchUpstream(urlStr, {
-      headers: token ? { 'X-Emby-Token': token } : {},
-    });
+    return fetchTextHeaders(urlStr, token ? { 'X-Emby-Token': token } : {});
+  }
+  async function fetchTextHeaders(urlStr, headers) {
+    const { up, url } = await fetchUpstream(urlStr, { headers });
     const chunks = [];
     await new Promise((resolve, reject) => {
       up.on('data', (c) => chunks.push(c));
@@ -862,8 +863,17 @@ function registerV2(app, { ytDlp }) {
     if (jellyfinConfigured()) return jfEnvClient();
     return null;
   }
+  // Full MediaBrowser auth header with the same stable DeviceId
+  // used at login. The server keys per-device state off it (e.g.
+  // which release PlaybackInfo selected, which the subtitle
+  // endpoint then resolves) — token-only requests land on a
+  // different device identity and subtitle fetches 404.
+  function jfHeaders(client) {
+    const deviceId = client.deviceId || jfDeviceId(client.baseUrl, client.userId || 'env');
+    return { Authorization: jfAuthHeader(deviceId, client.token), 'X-Emby-Token': client.token };
+  }
   function jfGet(client, pathname) {
-    return fetchJson(client.baseUrl + pathname, { headers: { 'X-Emby-Token': client.token } });
+    return fetchJson(client.baseUrl + pathname, { headers: jfHeaders(client) });
   }
   function mapJfItem(it) {
     const ud = it.UserData || {};
@@ -903,7 +913,7 @@ function registerV2(app, { ytDlp }) {
         body: JSON.stringify({ Username: username, Pw: password }),
       });
       if (!r || !r.AccessToken || !r.User) throw new Error('unexpected auth response');
-      const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken };
+      const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken, deviceId: jfDeviceId(baseUrl, username) };
       const sid = crypto.randomBytes(18).toString('base64url');
       let serverName = '';
       try {
@@ -1064,7 +1074,7 @@ function registerV2(app, { ytDlp }) {
       };
       const askPlaybackInfo = (extra) => fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
         method: 'POST',
-        headers: { 'X-Emby-Token': client.token, 'Content-Type': 'application/json' },
+        headers: { ...jfHeaders(client), 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, ...(extra || {}) }),
       });
       // The player demuxes MP4 only, and Jellyfin's offers cannot
@@ -1538,7 +1548,7 @@ function registerV2(app, { ytDlp }) {
         let lastErr = null;
         for (const a of attempts) {
           try {
-            const text = await fetchTextAuth(a.url, client.token);
+            const text = await fetchTextHeaders(a.url, jfHeaders(client));
             cues = a.parse(text);
             console.log('[v2] jellyfin subtitle id=' + id.slice(0, 8) + ' index=' + index +
               ' via ' + new URL(a.url).pathname.split('/').slice(-2).join('/') + ' cues=' + cues.length);

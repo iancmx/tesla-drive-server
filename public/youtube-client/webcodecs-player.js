@@ -609,7 +609,12 @@
       // jitter into tiny gaps/overlaps heard as clicks. Only
       // resync to the timestamp when the chain has drifted far
       // from it (seek, stall, segment discontinuity).
-      if (this._nextAudioCtx != null && Math.abs(when - this._nextAudioCtx) < 0.25) {
+      // Resync to the timestamp whenever the chain has drifted
+      // more than 20ms from it. The chain exists only to smooth
+      // sub-20ms container timestamp jitter (which would click);
+      // anything larger is real drift, and letting it ride
+      // accumulates into permanent A/V desync.
+      if (this._nextAudioCtx != null && Math.abs(when - this._nextAudioCtx) < 0.02) {
         when = this._nextAudioCtx;
       }
       when = Math.max(when, this.audioCtx.currentTime);

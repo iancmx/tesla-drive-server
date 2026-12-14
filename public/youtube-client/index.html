@@ -1128,6 +1128,13 @@ main{padding:14px 18px 30px}
       });
       wcFpsCount = p.stats().framesRendered; wcFpsAt = performance.now();
       var speedBytes = 0, speedAt = performance.now(), speedEma = 0;
+      // Heartbeat every 30s: the 6s/15s beacons go dark minutes
+      // before a mid-playback freeze, so the freeze itself was
+      // invisible in the logs. This one carries the counters that
+      // tell a video-decode stall (vFrameTs/vBuf frozen, aSched
+      // still climbing) apart from a network stall (bytes frozen)
+      // and a decoder death (vdec null/closed).
+      var hbAt = performance.now(), hbFrames = p.stats().framesRendered;
       wcUiTimer = setInterval(function () {
         if (token !== playSeq || !wcPlayer) return;
         var now = performance.now();
@@ -1135,6 +1142,28 @@ main{padding:14px 18px 30px}
           var st = wcPlayer.stats();
           $('npFps').textContent = Math.round((st.framesRendered - wcFpsCount) * 1000 / (now - wcFpsAt)) + ' FPS';
           wcFpsCount = st.framesRendered; wcFpsAt = now;
+        }
+        if (now - hbAt >= 30000) {
+          hbAt = now;
+          var st2 = wcPlayer.stats();
+          beaconDiag('wc-heartbeat', {
+            pos: +wcPlayer.position().toFixed(2),
+            provider: it.provider || 'youtube',
+            frames: st2.framesRendered, framesDelta: st2.framesRendered - hbFrames,
+            vFrameTs: wcPlayer._lastFrameTs != null ? +wcPlayer._lastFrameTs.toFixed(2) : null,
+            vBuf: wcPlayer.frames.length, vFed: wcPlayer._fedV || 0, vIn: wcPlayer._framesIn || 0,
+            vDQ: wcPlayer.vdec ? wcPlayer.vdec.decodeQueueSize : null,
+            vdec: wcPlayer.vdec ? wcPlayer.vdec.state : null,
+            vHeadTs: wcPlayer.vQueue[wcPlayer.vFeedIdx] ? +(wcPlayer.vQueue[wcPlayer.vFeedIdx].timestamp / 1e6).toFixed(2) : null,
+            vq: wcPlayer.vQueue.length - wcPlayer.vFeedIdx, aq: wcPlayer.aQueue.length - wcPlayer.aFeedIdx,
+            aFed: wcPlayer._fedA || 0, aOut: wcPlayer._aOut || 0,
+            aSched: wcPlayer._aSched || 0, aDropped: wcPlayer._aDropped || 0,
+            aHeadTs: wcPlayer.aQueue[wcPlayer.aFeedIdx] ? +(wcPlayer.aQueue[wcPlayer.aFeedIdx].timestamp / 1e6).toFixed(2) : null,
+            bytes: wcPlayer.feeds.map(function (f) { return f.offset; }),
+            ahead: +wcPlayer.bufferedAhead().toFixed(1),
+            feedsEnded: wcPlayer.feeds.map(function (f) { return !!f.ended; }),
+          });
+          hbFrames = st2.framesRendered;
         }
         // Download speed across the player's feeds (bytes pulled
         // from the media endpoint), lightly smoothed.

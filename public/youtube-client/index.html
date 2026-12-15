@@ -589,10 +589,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   // Access gate: a ?key= in the URL (or a token saved earlier) is
-  // kept in localStorage and attached to every API/stream request.
-  // The server ALSO plants an HttpOnly cookie when the key link is
-  // opened, so the two mechanisms back each other up — if either
+  // kept in localStorage. The token travels as an x-access-token
+  // HEADER on same-origin requests, never in the URL: query strings
+  // land in browser history and proxy access logs, headers do not
+  // (security audit 2026-12-14). The HttpOnly cookie the server
+  // plants on the ?key= redirect is the second mechanism — if either
   // survives in the car browser, the gate stays transparent.
+  // Same-origin only: the client also calls googleapis.com for the
+  // YouTube Data API, and that origin must never receive this token.
   var accessKey = '';
   try {
     var urlKey = new URLSearchParams(window.location.search).get('key');
@@ -604,9 +608,24 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       accessKey = localStorage.getItem('teslaAccessKey') || '';
     }
   } catch (e) {}
+  var _fetch = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    opts = opts || {};
+    if (accessKey) {
+      try {
+        if (new URL(url, window.location.href).origin === window.location.origin) {
+          var h = new Headers(opts.headers || {});
+          h.set('x-access-token', accessKey);
+          opts.headers = h;
+        }
+      } catch (e) {}
+    }
+    return _fetch(url, opts);
+  };
   function withKey(url) {
-    if (!accessKey) return url;
-    return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(accessKey);
+    // Kept for the call sites: the token no longer goes in the URL
+    // (see the fetch wrapper above). Returns the URL unchanged.
+    return url;
   }
 
   function getJson(url, label) {
@@ -854,7 +873,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function beaconDiag(kind, data) {
     try {
       var body = JSON.stringify({ kind: kind, at: new Date().toISOString(), data: data || {} });
-      if (navigator.sendBeacon) navigator.sendBeacon(withKey('/api/probe-report'), new Blob([body], { type: 'application/json' }));
+      if (navigator.sendBeacon) navigator.sendBeacon('/api/probe-report', new Blob([body], { type: 'application/json' }));
       else fetch(withKey('/api/probe-report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).catch(function () {});
     } catch (e) {}
   }

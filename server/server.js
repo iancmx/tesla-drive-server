@@ -25,6 +25,7 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 const { registerV2 } = require('./v2');
 const { URL } = require('url');
+const { createLimiter, clientIp } = require('./limit');
 
 // ---- tiny .env loader (no extra dependency) -------------------------------
 (function loadEnv() {
@@ -81,8 +82,13 @@ function classifyError(stderr) {
 }
 
 // Run yt-dlp with an argument array; resolve to trimmed stdout.
+// Concurrency-capped: every resolve/search/feed/trending call spawns
+// a process that can run for tens of seconds, so at most 4 run at
+// once and the rest wait up to 10s, then fail fast with `busy`
+// instead of piling up processes on Tower (security audit 2026-12-14).
+const ytdlpLimit = createLimiter(4, 10000);
 function ytDlp(args, timeoutMs = 30000, maxBuffer = 16 * 1024 * 1024) {
-  return new Promise((resolve, reject) => {
+  return ytdlpLimit.run(() => new Promise((resolve, reject) => {
     execFile(YT_DLP, args, { timeout: timeoutMs, maxBuffer }, (err, stdout, stderr) => {
       if (err) {
         const e = new Error('yt-dlp failed');
@@ -93,7 +99,7 @@ function ytDlp(args, timeoutMs = 30000, maxBuffer = 16 * 1024 * 1024) {
         resolve(String(stdout || ''));
       }
     });
-  });
+  }));
 }
 
 function mapFlatEntry(e) {
@@ -144,8 +150,10 @@ app.disable('x-powered-by');
 // ---- Access gate -----------------------------------------------------------
 // When TESLA_ACCESS_TOKEN is set, everything behind this server needs
 // the token. Three ways in, checked in this order per request: the
-// ?token= query param (the client attaches it from localStorage), the
-// x-access-token header, or the tesla_access cookie. The cookie is
+// ?token= query param (kept for old cached pages and direct links),
+// the x-access-token header (what the client sends since the 2026-12-14
+// security fix — query strings land in proxy access logs, headers do
+// not), or the tesla_access cookie. The cookie is
 // planted by opening any page once with ?key=<token> — the response
 // sets the cookie and redirects to the clean URL, so the key never
 // lingers in the address bar. Unauthenticated page loads get a small
@@ -194,11 +202,42 @@ const BOOT_ID = Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 app.get('/healthz', (req, res) => { res.json({ ok: true, boot: BOOT_ID }); });
 
 if (ACCESS_TOKEN) {
+  // Brute-force lockout for the gate (security audit 2026-12-14):
+  // 10 failed attempts from one IP inside 10 minutes locks that IP
+  // out for 15 minutes. In-memory only — a container restart
+  // clears it. A correct key resets the counter immediately.
+  const GATE_FAIL_WINDOW_MS = 10 * 60 * 1000;
+  const GATE_FAIL_MAX = 10;
+  const GATE_LOCK_MS = 15 * 60 * 1000;
+  const gateFails = new Map(); // ip -> { count, firstAt, lockedUntil }
+  const gateBlocked = (ip) => {
+    const e = gateFails.get(ip);
+    if (!e) return false;
+    if (e.lockedUntil && Date.now() < e.lockedUntil) return true;
+    if (Date.now() - e.firstAt > GATE_FAIL_WINDOW_MS) { gateFails.delete(ip); return false; }
+    return false;
+  };
+  const gateFail = (ip) => {
+    const now = Date.now();
+    let e = gateFails.get(ip);
+    if (!e || now - e.firstAt > GATE_FAIL_WINDOW_MS) e = { count: 0, firstAt: now, lockedUntil: 0 };
+    e.count++;
+    if (e.count >= GATE_FAIL_MAX) e.lockedUntil = now + GATE_LOCK_MS;
+    gateFails.set(ip, e);
+    return e.lockedUntil > now;
+  };
+  const gateOk = (ip) => { gateFails.delete(ip); };
   app.use((req, res, next) => {
     let u;
     try { u = new URL(req.url, 'http://localhost'); } catch (e) { return next(); }
+    const ip = clientIp(req);
+    if (gateBlocked(ip)) {
+      return res.status(429).json({ ok: false, error: 'too-many-attempts',
+        detail: 'Too many failed access attempts — try again in 15 minutes.' });
+    }
     const keyParam = u.searchParams.get('key');
     if (keyParam && tokenEquals(keyParam, ACCESS_TOKEN)) {
+      gateOk(ip);
       const secure = !!(req.socket && req.socket.encrypted) || req.headers['x-forwarded-proto'] === 'https';
       res.setHeader('Set-Cookie', ACCESS_COOKIE + '=' + encodeURIComponent(ACCESS_TOKEN) +
         '; Path=/; Max-Age=' + (60 * 60 * 24 * 400) + '; SameSite=Lax; HttpOnly' + (secure ? '; Secure' : ''));
@@ -206,7 +245,11 @@ if (ACCESS_TOKEN) {
       const qs = u.searchParams.toString();
       return res.redirect(302, u.pathname + (qs ? '?' + qs : ''));
     }
-    if (isAuthed(req)) return next();
+    if (isAuthed(req)) { gateOk(ip); return next(); }
+    if (gateFail(ip)) {
+      return res.status(429).json({ ok: false, error: 'too-many-attempts',
+        detail: 'Too many failed access attempts — try again in 15 minutes.' });
+    }
     if (req.method === 'GET' && (req.headers.accept || '').includes('text/html')) {
       return res.status(401).send(LOCKED_PAGE);
     }
@@ -525,7 +568,11 @@ app.get('/api/channel', async (req, res) => {
 
 // ---- v2 pass-through API (WebCodecs path; docs/ARCHITECTURE-V2.md) --
 // Registered after the access gate, so every v2 endpoint inherits it.
-registerV2(app, { ytDlp });
+// The ffmpeg limiter is shared with v2: at most 2 ffmpeg jobs
+// (remux pipe + subtitle extraction) run at once, the rest wait up
+// to 10s, then fail fast with `busy` (security audit 2026-12-14).
+const ffmpegLimit = createLimiter(2, 10000);
+registerV2(app, { ytDlp, ffmpegLimit });
 
 // ==========================================================================
 // HTTP(S) server

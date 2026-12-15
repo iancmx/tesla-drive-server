@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { URL } = require('url');
 const { spawn } = require('child_process');
+const { createLimiter, hostIsPrivate, validatePublicUrl } = require('./limit');
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const WATCH_URL = (id) => 'https://www.youtube.com/watch?v=' + id;
@@ -96,9 +97,13 @@ async function fetchJson(urlStr, opts = {}) {
 //   ytDlp: server.js's wrapper — (args, timeoutMs, maxBuffer) =>
 //          Promise<stdout>, rejecting with .type/.stderr on failure.
 // ---------------------------------------------------------------------
-function registerV2(app, { ytDlp }) {
+function registerV2(app, { ytDlp, ffmpegLimit }) {
   // server.js parses JSON per-route; the v2 POST endpoints need it too.
   app.use('/api/v2', express.json({ limit: '64kb' }));
+  // ffmpeg slots are shared with server.js (max 2 concurrent remux /
+  // subtitle-extraction jobs). A test or standalone caller that does
+  // not pass one gets a local limiter with the same shape.
+  const ffLimit = ffmpegLimit || createLimiter(2, 10000);
 
   // ---- media range proxy -------------------------------------------
   // Remux pipe: the source serves a container the player cannot
@@ -112,10 +117,22 @@ function registerV2(app, { ytDlp }) {
   // stay on the source's absolute timeline.
   // Byte-range seeking is impossible on a pipe: the client restarts
   // playback at the target time instead (seekMode 'restart').
-  function proxyRemux(req, res, entry) {
+  async function proxyRemux(req, res, entry) {
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'HEAD') return res.end();
+    // ffmpeg slot (max 2 concurrent remux/extraction jobs): without
+    // it, parallel plays of HEVC titles could each spawn a full
+    // libx264 re-encode and pin Tower's CPU (audit 2026-12-14).
+    let releaseFfmpeg = null;
+    try {
+      releaseFfmpeg = await ffLimit.acquire();
+    } catch (e) {
+      if (!res.headersSent) res.status(503).json({ ok: false, error: 'busy', detail: 'Server is busy — try again in a moment.' });
+      return;
+    }
+    let released = false;
+    const releaseOnce = () => { if (!released) { released = true; releaseFfmpeg(); } };
     const start = Math.max(0, Number(entry.startSec) || 0);
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (start > 0) args.push('-ss', String(start));
@@ -139,16 +156,18 @@ function registerV2(app, { ytDlp }) {
       ' a=' + (entry.audioCodec || '?') + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
     ff.on('error', (e) => {
       console.error('[v2] remux spawn failed: ' + e.message);
+      releaseOnce();
       if (!res.headersSent) res.status(502).json({ ok: false, error: 'remux-unavailable' });
       else res.destroy();
     });
     ff.on('close', (code) => {
       console.log('[v2] remux done code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
         (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
+      releaseOnce();
       if (!res.writableEnded) res.end();
     });
     ff.stdout.pipe(res);
-    req.on('close', () => { try { ff.kill('SIGKILL'); } catch (e) {} });
+    req.on('close', () => { releaseOnce(); try { ff.kill('SIGKILL'); } catch (e) {} });
   }
 
 
@@ -166,7 +185,14 @@ function registerV2(app, { ytDlp }) {
       const { req, up } = await openUpstream(url, { headers });
       if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location && redirects > 0) {
         redirects--;
-        url = new URL(up.headers.location, url).href;
+        const next = new URL(up.headers.location, url).href;
+        // A redirect is a second fetch to a host the caller never
+        // named — it must pass the same SSRF guard (audit 2026-12-14).
+        if (await hostIsPrivate(new URL(next).hostname)) {
+          up.resume();
+          throw new Error('redirect to private host');
+        }
+        url = next;
         up.resume();
         continue;
       }
@@ -935,6 +961,21 @@ function registerV2(app, { ytDlp }) {
     if (!/^https?:\/\//i.test(baseUrl) || !username) {
       return res.status(400).json({ ok: false, error: 'bad-request', detail: 'Server address and username are required.' });
     }
+    // SSRF guard (audit 2026-12-14): the address is user-supplied
+    // and the server will POST credentials to it and pipe responses
+    // back, so it must be a public host — never loopback, LAN or
+    // link-local. The env-configured server is trusted and skips
+    // this (it is Ian's own config, not a request parameter).
+    // Set JELLYFIN_ALLOW_PRIVATE=1 to point at a LAN server.
+    if (process.env.JELLYFIN_ALLOW_PRIVATE !== '1') {
+      const checked = await validatePublicUrl(baseUrl);
+      if (!checked.ok) {
+        return res.status(400).json({ ok: false, error: checked.error,
+          detail: checked.error === 'private-host'
+            ? 'That address is a private or local network host — TeslaDrive only connects to public Jellyfin servers.'
+            : 'That server address is not a valid public http(s) URL.' });
+      }
+    }
     try {
       const r = await fetchJson(baseUrl + '/Users/AuthenticateByName', {
         method: 'POST',
@@ -1101,7 +1142,7 @@ function registerV2(app, { ytDlp }) {
           ],
         },
       };
-      const askPlaybackInfo = (extra) => fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
+      const askPlaybackInfo = (extra) => fetchJson(client.baseUrl + '/Items/' + encodeURIComponent(id) + '/PlaybackInfo', {
         method: 'POST',
         headers: { ...jfHeaders(client), 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, ...(extra || {}) }),
@@ -1588,7 +1629,7 @@ function registerV2(app, { ytDlp }) {
         CodecProfiles: [], ContainerProfiles: [], SubtitleProfiles: [],
       },
     };
-    const info = await fetchJson(client.baseUrl + '/Items/' + id + '/PlaybackInfo', {
+    const info = await fetchJson(client.baseUrl + '/Items/' + encodeURIComponent(id) + '/PlaybackInfo', {
       method: 'POST',
       headers: { ...jfHeaders(client), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -1613,7 +1654,19 @@ function registerV2(app, { ytDlp }) {
     console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index +
       ' via ffmpeg direct=' + !!ms.DirectStreamUrl + ' path=' + new URL(url).pathname);
     const started = Date.now();
-    const text = await new Promise((resolve, reject) => {
+    // ffmpeg slot (max 2 concurrent remux/extraction jobs): an
+    // extraction reads much of the file for up to 180s, so parallel
+    // selections must queue instead of spawning parallel reads
+    // (audit 2026-12-14).
+    let releaseFfmpeg = null;
+    try {
+      releaseFfmpeg = await ffLimit.acquire();
+    } catch (e) {
+      throw new Error('subtitle extract busy — try again in a moment');
+    }
+    let text;
+    try {
+      text = await new Promise((resolve, reject) => {
       const ff = spawn(process.env.FFMPEG || 'ffmpeg', [
         '-hide_banner', '-loglevel', 'error',
         '-i', url,
@@ -1632,7 +1685,10 @@ function registerV2(app, { ytDlp }) {
         if (code === 0 || chunks.length) resolve(Buffer.concat(chunks).toString('utf8'));
         else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + errTail.trim().replace(/api_key=[^&\s]+/gi, 'api_key=<redacted>').slice(-600)));
       });
-    });
+      });
+    } finally {
+      releaseFfmpeg();
+    }
     const cues = parseVttCues(text);
     console.log('[v2] jellyfin subtitle extract id=' + id.slice(0, 8) + ' index=' + index +
       ' cues=' + cues.length + ' in ' + Math.round((Date.now() - started) / 1000) + 's');

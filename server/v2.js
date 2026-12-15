@@ -840,22 +840,31 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     if (envJf.userId) return envJf;
     if (!envJf.ready) {
       envJf.ready = (async () => {
-        if (JELLYFIN_API_KEY) {
-          const users = await fetchJson(JELLYFIN_URL + '/Users', { headers: { 'X-Emby-Token': JELLYFIN_API_KEY } });
-          const u = (users || []).find((x) => !x.Policy || !x.Policy.IsHidden) || (users || [])[0];
-          if (!u) throw new Error('Jellyfin: no user found for API key');
-          envJf.userId = u.Id;
+        try {
+          if (JELLYFIN_API_KEY) {
+            const users = await fetchJson(JELLYFIN_URL + '/Users', { headers: { 'X-Emby-Token': JELLYFIN_API_KEY } });
+            const u = (users || []).find((x) => !x.Policy || !x.Policy.IsHidden) || (users || [])[0];
+            if (!u) throw new Error('Jellyfin: no user found for API key');
+            envJf.userId = u.Id;
+            return envJf;
+          }
+          const r = await fetchJson(JELLYFIN_URL + '/Users/AuthenticateByName', {
+            method: 'POST',
+            headers: { Authorization: jfAuthHeader('tesla-drive-server', null), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ Username: JELLYFIN_USER, Pw: JELLYFIN_PASSWORD }),
+          });
+          envJf.token = r.AccessToken;
+          envJf.keyForUrl = r.AccessToken;
+          envJf.userId = r.User && r.User.Id;
           return envJf;
+        } catch (e) {
+          // A failed login must not poison the cached promise: the
+          // next call retries instead of failing every Jellyfin
+          // request until the container restarts (e.g. Remux was
+          // briefly down, or the first attempt raced a restart).
+          envJf.ready = null;
+          throw e;
         }
-        const r = await fetchJson(JELLYFIN_URL + '/Users/AuthenticateByName', {
-          method: 'POST',
-          headers: { Authorization: jfAuthHeader('tesla-drive-server', null), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ Username: JELLYFIN_USER, Pw: JELLYFIN_PASSWORD }),
-        });
-        envJf.token = r.AccessToken;
-        envJf.keyForUrl = r.AccessToken;
-        envJf.userId = r.User && r.User.Id;
-        return envJf;
       })();
     }
     return envJf.ready;
@@ -911,11 +920,18 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     if (stale) jfSaveSessions();
     return s.client;
   }
+  // The env connection is the standing one and wins over a saved
+  // form session: a phone can carry a stale ?jf= sid whose token
+  // Remux has since invalidated, and letting it shadow the env
+  // login leaves the app "logged in but unreachable" (seen
+  // 2026-12-14: every Jellyfin call 401'd from Remux while the
+  // env credentials were fine). Form sessions are only used when
+  // no env connection is configured.
   async function getJfClient(req) {
+    if (jellyfinConfigured()) return jfEnvClient();
     const sid = (req.query && req.query.jf) || (req.body && req.body.jf) || '';
     const c = jfSessionClient(sid);
     if (c) return c;
-    if (jellyfinConfigured()) return jfEnvClient();
     return null;
   }
   // Full MediaBrowser auth header with the same stable DeviceId

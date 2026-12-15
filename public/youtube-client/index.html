@@ -1603,10 +1603,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       b.onclick = ytStartSignIn;
       card.appendChild(b);
     } else if (state === 'waiting') {
+      // url/code come from Google's endpoint — textContent, not HTML.
       card.innerHTML = '<div class="grow"><p style="margin:0">On your phone, open</p>' +
-        '<div class="devurl">' + data.url.replace(/^https?:\/\//, '') + '</div>' +
-        '<p>and enter this code:</p><div class="devcode">' + data.code + '</div>' +
+        '<div class="devurl"></div>' +
+        '<p>and enter this code:</p><div class="devcode"></div>' +
         '<p>Waiting for approval… this card updates itself.</p></div>';
+      card.querySelector('.devurl').textContent = String(data.url || '').replace(/^https?:\/\//, '');
+      card.querySelector('.devcode').textContent = data.code || '';
       // QR of the verification URL only (never the code — the user
       // still types that from the card). Hides itself if the QR
       // service is unreachable; the text URL and code stay usable.
@@ -1641,7 +1644,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       };
       card.appendChild(av); card.appendChild(tx); card.appendChild(out);
     } else if (state === 'error') {
-      card.innerHTML = '<div class="grow"><h2>Sign-in didn\'t finish</h2><p>' + data + '</p></div>';
+      card.innerHTML = '<div class="grow"><h2>Sign-in didn\'t finish</h2><p></p></div>';
+      card.querySelector('p').textContent = data || '';
       var r = document.createElement('button');
       r.className = 'bigbtn'; r.textContent = 'Try again';
       r.onclick = ytStartSignIn;
@@ -2006,21 +2010,58 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var bd = $('jfDetailBackdrop');
     var bdUrl = jfImgUrl(it.id, 'Backdrop', it.backdropTag, 1280) || jfImgUrl(it.id, 'Primary', it.imageTag, 1280);
     if (bdUrl) bd.src = bdUrl; else bd.removeAttribute('src');
-    var meta = [];
-    if (it.year) meta.push('<b>' + it.year + '</b>');
-    if (it.officialRating) meta.push(it.officialRating);
-    if (it.rating) meta.push('<span style="display:inline-flex;align-items:center;gap:4px;vertical-align:-3px">' + ICONS.star.replace('<svg ', '<svg width="15" height="15" ') + it.rating.toFixed(1) + '</span>');
-    if (it.duration) meta.push(fmtDur(it.duration));
-    if (it.genres && it.genres.length) meta.push(it.genres.join(' · '));
-    if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) meta.push('<b>' + it.playedPct + '% watched</b>');
-    if (it.played) meta.push('<b>Watched</b>');
-    $('jfDetailMeta').innerHTML = meta.join(' &nbsp;·&nbsp; ');
+    // Meta + cast come from library metadata (media files, NFO,
+    // TMDB) — build them with textContent, never innerHTML, so a
+    // crafted cast name/genre/rating can't run script in this origin.
+    var metaBits = [];
+    function metaText(text, bold) {
+      var el = document.createElement(bold ? 'b' : 'span');
+      el.textContent = text;
+      metaBits.push(el);
+    }
+    if (it.year) metaText(String(it.year), true);
+    if (it.officialRating) metaText(it.officialRating);
+    if (it.rating) {
+      var star = document.createElement('span');
+      star.style.cssText = 'display:inline-flex;align-items:center;gap:4px;vertical-align:-3px';
+      star.innerHTML = ICONS.star.replace('<svg ', '<svg width="15" height="15" ');
+      star.appendChild(document.createTextNode(it.rating.toFixed(1)));
+      metaBits.push(star);
+    }
+    if (it.duration) metaText(fmtDur(it.duration));
+    if (it.genres && it.genres.length) metaText(it.genres.join(' · '));
+    if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) metaText(it.playedPct + '% watched', true);
+    if (it.played) metaText('Watched', true);
+    var metaEl = $('jfDetailMeta');
+    metaEl.textContent = '';
+    metaBits.forEach(function (el, i) {
+      if (i) metaEl.appendChild(document.createTextNode('  ·  '));
+      metaEl.appendChild(el);
+    });
     $('jfDetailOverview').textContent = it.overview || '';
-    $('jfDetailCast').innerHTML = (it.cast && it.cast.length)
-      ? '<div class="secthead">Cast</div><div class="castlist">' + it.cast.map(function (c) {
-          return '<div class="cm"><b>' + c.name + '</b>' + (c.role ? '<div class="role">' + c.role + '</div>' : '');
-        }).join('') + '</div>'
-      : '';
+    var castEl = $('jfDetailCast');
+    castEl.textContent = '';
+    if (it.cast && it.cast.length) {
+      var castHead = document.createElement('div');
+      castHead.className = 'secthead'; castHead.textContent = 'Cast';
+      var castList = document.createElement('div');
+      castList.className = 'castlist';
+      it.cast.forEach(function (c) {
+        var cm = document.createElement('div');
+        cm.className = 'cm';
+        var nm = document.createElement('b');
+        nm.textContent = c.name || '';
+        cm.appendChild(nm);
+        if (c.role) {
+          var role = document.createElement('div');
+          role.className = 'role'; role.textContent = c.role;
+          cm.appendChild(role);
+        }
+        castList.appendChild(cm);
+      });
+      castEl.appendChild(castHead);
+      castEl.appendChild(castList);
+    }
     // Controls, grouped: play actions, then playback options
     // (audio / subtitles), then library toggles — one job per row.
     var btns = $('jfDetailBtns');

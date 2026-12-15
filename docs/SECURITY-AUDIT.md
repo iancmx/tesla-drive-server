@@ -140,6 +140,13 @@ block does not break Ian's setup.)
 
 ### 4. Medium — Stored XSS via Jellyfin cast names and roles
 
+**FIXED 2026-12-14.** Cast rows are built with `textContent`.
+The same pass fixed two more metadata-into-`innerHTML` spots the
+audit missed on the detail page — `officialRating` and `genres`
+in the meta line — which now also render as text. Verified with a
+payload test: a cast name of `<img src=x onerror=…>` renders as
+inert text and creates no `img` element.
+
 The Jellyfin detail page builds the cast list with `innerHTML`
 from `c.name` / `c.role`, which come from library metadata
 (media files, NFO files, TMDB). A crafted file with a cast name
@@ -153,6 +160,9 @@ Fix: build cast rows with `textContent`, the same pattern the
 comments code already uses.
 
 ### 5. Low — Google OAuth error text inserted as HTML
+
+**FIXED 2026-12-14.** The error detail, and the waiting card's
+verification URL and user code, are set with `textContent`.
 
 The device-flow error card builds `innerHTML` from the `detail`
 string returned by Google's token endpoint. Google-controlled, so

@@ -656,7 +656,14 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
       .sort((a, b) => (b.height - a.height) || ((b.tbr || 0) - (a.tbr || 0)));
     const audios = formats
       .filter((f) => f.acodec && f.acodec.startsWith('mp4a') && (!f.vcodec || f.vcodec === 'none'))
-      .sort((a, b) => ((b.abr || b.tbr || 0) - (a.abr || a.tbr || 0)));
+      // Prefer the original-language track: yt-dlp marks it
+      // language_preference 10 and every auto-dub -1. Sorting by
+      // bitrate alone picked the first dub on ties — every 140
+      // dub is 129.476kbps, so "Uncle Roger Meets Jamie Oliver"
+      // played the Arabic auto-dub (140-0) instead of the English
+      // original (140-20, same bitrate). Videos without dubs all
+      // sit at 0, so this falls back to pure bitrate as before.
+      .sort((a, b) => ((b.language_preference || 0) - (a.language_preference || 0)) || ((b.abr || b.tbr || 0) - (a.abr || a.tbr || 0)));
     if (!videos.length || !audios.length) return null;
     const want = parseInt(quality, 10) || 720;
     const video = videos.find((f) => f.height <= want) || videos[videos.length - 1];
@@ -795,7 +802,7 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
           { kind: 'video', codec: picked.video.vcodec, width: picked.video.width, height: picked.video.height,
             bitrate: Math.round((picked.video.tbr || 0) * 1000), url: '/api/v2/media/' + vTok, fragments: vFrags },
           { kind: 'audio', codec: picked.audio.acodec, bitrate: Math.round((picked.audio.abr || picked.audio.tbr || 0) * 1000),
-            sampleRate: picked.audio.asr || 44100, channels: 2, url: '/api/v2/media/' + aTok, fragments: aFrags },
+            sampleRate: picked.audio.asr || 44100, channels: 2, language: picked.audio.language || null, url: '/api/v2/media/' + aTok, fragments: aFrags },
         ],
         heights: picked.heights,
         captions: pickCaptionTracks(info, id),

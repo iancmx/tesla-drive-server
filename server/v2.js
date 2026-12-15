@@ -1756,7 +1756,13 @@ function registerV2(app, { ytDlp }) {
     try {
       const r = await postForm(YT_OAUTH_BASE + '/device/code', {
         client_id: YT_OAUTH_ID,
-        scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
+        // Device flow (TVs / limited-input) supports only a
+        // specific set of scopes — youtube.force-ssl is NOT one of
+        // them (Google returns 'Invalid device flow scope'). The
+        // plain youtube scope is allowed and covers everything we
+        // use (subscriptions, liked videos, playlists, like /
+        // subscribe writes).
+        scope: 'https://www.googleapis.com/auth/youtube',
       });
       if (!r.json || !r.json.device_code) {
         const gErr = r.json && (r.json.error_description || r.json.error);

@@ -374,34 +374,63 @@ function registerV2(app, { ytDlp }) {
             : seg.url + (seg.url.includes('?') ? '&' : '?') +
               'runtimeTicks=' + Math.round(seg.start * 1e7) +
               '&actualSegmentLengthTicks=' + Math.round(seg.dur * 1e7);
+          // In-order delivery: NEVER advance past a segment that
+          // has not been sent. The old code `continue`d to the next
+          // segment on a fetch timeout or a non-2xx, so the failed
+          // segment only went out on the next playlist poll — after
+          // every later segment. The player then got fragments whose
+          // timestamps jumped forward past the missing span and later
+          // backwards, and the video decoder stalled at the gap while
+          // audio kept going (the 5-8 minute freeze, proven live in
+          // the rig 2026-12-14: fragment order 1..50, 52..100, 51).
+          // Retry THIS segment in place, with backoff; after 10
+          // failed attempts re-poll the playlist (the session may
+          // have died) and resume from the first unsent segment.
+          // The 25s timeout also destroys the hung request — the old
+          // Promise.race left it running unconsumed.
           const segT0 = Date.now();
-          let up;
-          try {
-            // A segment request can hang while the server waits
-            // for ffmpeg; cap it and retry — the retry also
-            // re-triggers the server's restart check.
-            const fetched = await Promise.race([
-              fetchUpstream(segUrl, { headers: entry.token ? { 'X-Emby-Token': entry.token } : {} }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('segment fetch timeout')), 25000)),
-            ]);
-            up = fetched.up;
-          } catch (e) {
-            console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
-              ' fetch failed after ' + (Date.now() - segT0) + 'ms: ' + e.message + ' (retrying)');
-            await new Promise((r) => setTimeout(r, 1000));
-            continue;
-          }
-          if (segLogCount < 3) {
-            segLogCount++;
-            console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
-              ' HTTP ' + up.statusCode + ' after ' + (Date.now() - segT0) + 'ms');
-          }
-          if (up.statusCode < 200 || up.statusCode >= 300) {
+          let up = null;
+          let needRepoll = false;
+          for (let attempt = 1; ; attempt++) {
+            if (closed) break;
+            let pendingReq = null;
+            const pending = fetchUpstream(segUrl, { headers: entry.token ? { 'X-Emby-Token': entry.token } : {} });
+            pending.then((f) => { pendingReq = f.req; }).catch(() => {});
+            let timer;
+            try {
+              const fetched = await Promise.race([
+                pending,
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('segment fetch timeout')), 25000); }),
+              ]);
+              clearTimeout(timer);
+              up = fetched.up;
+            } catch (e) {
+              clearTimeout(timer);
+              if (pendingReq) { try { pendingReq.destroy(); } catch (_) {} }
+              pending.catch(() => {});
+              console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+                ' fetch failed after ' + (Date.now() - segT0) + 'ms: ' + e.message +
+                ' (retrying same segment, attempt ' + attempt + ')');
+              if (attempt >= 10) { needRepoll = true; break; }
+              await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 5000)));
+              continue;
+            }
+            if (segLogCount < 3) {
+              segLogCount++;
+              console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+                ' HTTP ' + up.statusCode + ' after ' + (Date.now() - segT0) + 'ms');
+            }
+            if (up.statusCode >= 200 && up.statusCode < 300) break;
             // Segment not ready yet (session still producing it);
-            // retry on the next playlist poll.
+            // wait and retry THIS segment, not the next one.
             up.resume();
-            continue;
+            console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+              ' HTTP ' + up.statusCode + ' (retrying same segment, attempt ' + attempt + ')');
+            if (attempt >= 10) { needRepoll = true; break; }
+            await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 5000)));
           }
+          if (closed) break;
+          if (needRepoll) break;
           for await (const chunk of up) { if (!await writeAll(chunk)) break; }
           sentUris.add(seg.url);
           progressed = true;

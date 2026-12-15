@@ -17,44 +17,52 @@
   PASSENGER USE ONLY while the car is moving.
 -->
 <style>
-:root{--bg:#0b0b0f;--surface:#16161d;--surface-2:#1f1f28;--chip:#272730;--chip-hover:#3a3a46;--border:#2b2b36;--line:#2b2b36;--text:#f4f4f6;--sub:#b9b9c4;--red:#ff4e45;--accent-yt:#ff4e45;--accent-yt-fill:#cf2e26;--accent-jf:#8b7ff0;--accent-jf-fill:#6d5fd7}
+:root{--bg:#0b0b0f;--surface:#16161d;--surface-2:#1f1f28;--chip:#272730;--chip-hover:#3a3a46;--border:#2b2b36;--line:#2b2b36;--text:#f4f4f6;--sub:#b9b9c4;--red:#ff4e45;--accent-yt:#ff4e45;--accent-yt-fill:#cf2e26;--accent-jf:#8b7ff0;--accent-jf-fill:#6d5fd7;--accent:var(--accent-yt);--accent-fill:var(--accent-yt-fill)}
+body[data-tab="jellyfin"]{--accent:var(--accent-jf);--accent-fill:var(--accent-jf-fill)}
 *{margin:0;padding:0;box-sizing:border-box}
 html{scrollbar-color:#4d4d5c var(--bg)}
-::selection{background:var(--accent-yt);color:#fff}
-:focus-visible{outline:2px solid var(--accent-yt);outline-offset:2px}
+::selection{background:var(--accent);color:#fff}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:#3a3a46;border-radius:5px}
 ::-webkit-scrollbar-track{background:transparent}
-body{font-family:Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:15px;min-height:100vh}
+body{font-family:Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:16px;line-height:1.5;min-height:100vh}
 button{font-family:inherit;color:var(--text);background:none;border:none;cursor:pointer}
 button:active{opacity:.65}
+button:disabled{opacity:.45;cursor:default}
 
 /* ---- header ---- */
-header{position:sticky;top:0;z-index:50;background:var(--bg);display:flex;align-items:center;gap:18px;padding:10px 18px}
+header{position:sticky;top:0;z-index:50;background:var(--bg);display:flex;align-items:center;gap:20px;padding:10px 20px;border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:8px;flex:none;cursor:pointer;min-height:44px}
 .logo .play{width:34px;height:24px;background:var(--red);border-radius:6px;position:relative;flex:none}
 .logo .play::after{content:"";position:absolute;left:13px;top:6px;border-style:solid;border-width:6px 0 6px 10px;border-color:transparent transparent transparent #fff}
 .logo .wordmark{font-size:20px;font-weight:700;letter-spacing:-.6px;white-space:nowrap}
 .searchwrap{flex:1;display:flex;justify-content:center}
-.searchpill{display:flex;width:100%;max-width:640px;height:46px;background:#121212;border:1px solid var(--border);border-radius:999px;overflow:hidden}
-.searchpill input{flex:1;min-width:0;background:transparent;border:0;outline:none;color:var(--text);font-size:16px;padding:0 18px}
+.searchpill{display:flex;width:100%;max-width:640px;height:56px;background:var(--surface);border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.searchpill:focus-within{border-color:var(--accent)}
+.searchpill input{flex:1;min-width:0;background:transparent;border:0;outline:none;color:var(--text);font-size:17px;padding:0 20px}
+.searchpill input::placeholder{color:var(--sub)}
 .searchpill input::placeholder{color:#888}
-.searchpill button{width:74px;flex:none;background:#222;border-left:1px solid var(--border);display:flex;align-items:center;justify-content:center;min-height:44px}
+.searchpill button{width:72px;flex:none;background:var(--surface-2);border-left:1px solid var(--border);display:flex;align-items:center;justify-content:center;min-height:56px}
 .searchpill button svg{width:22px;height:22px;fill:var(--text)}
-.headctl{display:flex;gap:8px;flex:none;align-items:center}
-select{background:#121212;color:var(--text);border:1px solid var(--border);border-radius:8px;height:44px;padding:0 8px;font-size:14px}
-.safety{text-align:center;color:#ffb020;font-size:12.5px;padding:5px 12px;border-bottom:1px solid #262626}
+select{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;height:48px;padding:0 10px;font-size:15px}
+.safety{text-align:center;color:#d8a24a;font-size:13px;padding:6px 12px;background:#100e08}
 
 /* ---- chips ---- */
-.chips{display:flex;gap:10px;padding:12px 18px 4px;overflow-x:auto;scrollbar-width:none}
+.hometoolbar{display:flex;align-items:center;gap:12px;padding:14px 20px 2px;max-width:1280px;margin:0 auto}
+.hometoolbar .chips{flex:1;min-width:0;padding:0}
+.hometoolbar select{flex:none}
+.chips{display:flex;gap:10px;padding:12px 20px 4px;overflow-x:auto;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
-.chip{flex:none;background:var(--chip);border-radius:8px;padding:11px 16px;font-size:14px;font-weight:500;min-height:42px;white-space:nowrap}
+.chip{flex:none;background:var(--chip);border-radius:10px;padding:12px 18px;font-size:15px;font-weight:500;min-height:48px;white-space:nowrap}
+.chip:active{background:var(--chip-hover)}
 .chip.active{background:#f1f1f1;color:#0f0f0f}
+.chip.active.personal{background:var(--accent-fill);color:#fff;box-shadow:none}
 .chip.personal{box-shadow:inset 0 0 0 1px var(--red)}
 
 /* ---- home grid ---- */
-main{padding:14px 18px 30px}
-.statusline{color:var(--sub);font-size:13.5px;min-height:18px;margin-bottom:10px}
+main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
+.statusline{color:var(--sub);font-size:14px;min-height:20px;margin-bottom:12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:30px 16px}
 .card{cursor:pointer}
 .card:active{transform:scale(.985)}
@@ -83,7 +91,7 @@ main{padding:14px 18px 30px}
 .cardsub.link:hover{color:#fff;text-decoration:underline}
 .watchchannel.link{cursor:pointer}
 .watchchannel.link:hover{color:#fff;text-decoration:underline}
-.backbtn{display:inline-flex;align-items:center;gap:8px;background:var(--chip);border-radius:999px;padding:11px 18px;font-size:15px;font-weight:500;min-height:44px;margin-bottom:14px}
+.backbtn{display:inline-flex;align-items:center;gap:8px;background:var(--chip);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:52px;margin-bottom:14px}
 .canvaswrap{background:#000;border-radius:12px;overflow:hidden;position:relative}
 #nc{width:100%;display:block;background:#000}
 #buffering{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:600;letter-spacing:.02em;z-index:3}
@@ -91,37 +99,41 @@ main{padding:14px 18px 30px}
 #ccOverlay{position:absolute;left:50%;transform:translateX(-50%);bottom:7%;max-width:92%;background:rgba(0,0,0,.78);color:#fff;font-size:clamp(17px,2.6vw,27px);font-weight:600;line-height:1.35;text-align:center;padding:6px 16px;border-radius:10px;pointer-events:none;z-index:2}
 #ccOverlay[hidden]{display:none}
 .watchctl .btn[aria-pressed="true"]{background:var(--accent-yt-fill);color:#fff;border-color:transparent}
-.watchtitle{font-size:20px;font-weight:600;line-height:1.35;margin-top:14px}
+.watchtitle{font-size:22px;font-weight:700;line-height:1.3;margin-top:16px}
 .watchchannel{color:var(--sub);font-size:14.5px;margin-top:5px}
 .seekrow{display:flex;align-items:center;gap:14px;margin-top:14px;background:var(--surface);border-radius:12px;padding:8px 14px}
 .seekrow .time{min-width:58px;text-align:center;font-size:14px;font-variant-numeric:tabular-nums;color:var(--text)}
-.seekrow input[type=range]{flex:1;min-width:120px;accent-color:var(--red);height:36px}
+.seekrow input[type=range]{flex:1;min-width:120px;accent-color:var(--accent);height:36px}
 .seekrow input[type=range]:disabled{opacity:.35}
-.watchctl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px;background:var(--surface);border-radius:12px;padding:10px 14px}
-.watchctl .btn{background:#3d3d3d;border-radius:999px;padding:11px 18px;font-size:14.5px;font-weight:500;min-height:44px}
-.watchctl .btn-primary{background:var(--accent-yt-fill);color:#fff;font-weight:600;padding:11px 26px}
-.watchctl .btn-minor{background:transparent;color:var(--sub);border:1px solid #444;padding:6px 12px;font-size:12.5px;min-height:34px}
+.watchctl{margin-top:14px;background:var(--surface);border-radius:14px;padding:12px 14px}
+.watchctl .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.watchctl .row + .row{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.watchctl .row .sp{flex:1}
+.watchctl .btn{background:#3d3d3d;border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:52px;display:inline-flex;align-items:center;gap:8px}
+.watchctl .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
+.watchctl .btn-primary{background:var(--accent-fill);color:#fff;font-weight:600;padding:12px 30px;min-height:56px;font-size:16px}
+.watchctl .btn-minor{background:transparent;color:var(--sub);border:1px solid #444;padding:8px 14px;font-size:13.5px;min-height:44px}
 .bufbar{position:relative;height:4px;background:#26262c;border-radius:2px;margin:4px 0 2px}
 #bufFill{position:absolute;top:0;bottom:0;background:#5a5a64;border-radius:2px}
 #bufPlay{position:absolute;top:-2px;width:2px;height:8px;background:#fff}
-.watchctl label{color:var(--sub);font-size:13.5px}
-.watchctl input[type=range]{flex:1;min-width:110px;accent-color:var(--red);height:28px}
-.watchctl select{height:44px}
+.watchctl label{color:var(--sub);font-size:14px}
+.watchctl input[type=range]{flex:1;min-width:110px;accent-color:var(--accent);height:32px}
+.watchctl select{height:52px}
+.watchctl .stat{display:inline-flex;align-items:center;gap:6px;color:var(--sub);font-size:14px;font-variant-numeric:tabular-nums}
 .npstate{color:var(--sub);font-size:14px}
-#npFps{color:#4caf50;font-weight:600;font-size:14px}
+#npFps{color:#7ddb8a;font-weight:600;font-size:14px}
 #npSpeed{color:#8ab4f8;font-weight:600;font-size:14px}
-/* ---- tab bar (YouTube / Jellyfin) ---- */
-.tabbar{display:flex;justify-content:center;padding:12px 18px 2px}
-.tabseg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px;gap:4px}
-.tabseg button{display:flex;align-items:center;gap:9px;border-radius:999px;padding:12px 26px;font-size:16px;font-weight:600;min-height:52px;color:var(--sub)}
+/* ---- tab segments (live in the header app bar) ---- */
+.tabseg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px;gap:4px;flex:none}
+.tabseg button{display:flex;align-items:center;gap:9px;border-radius:999px;padding:12px 22px;font-size:16px;font-weight:600;min-height:52px;color:var(--sub)}
 .tabseg button svg{width:21px;height:21px;fill:currentColor}
 .tabseg button.active[data-tab="youtube"]{background:var(--accent-yt-fill);color:#fff}
 .tabseg button.active[data-tab="jellyfin"]{background:var(--accent-jf-fill);color:#fff}
 
 /* ---- sign-in card ---- */
-.authcard{margin:14px 18px 0;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.authcard{margin:16px auto 0;max-width:1280px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px 22px;display:flex;align-items:center;gap:20px;flex-wrap:wrap}
 .authcard .grow{flex:1;min-width:220px}
-.authcard h2{font-size:19px;font-weight:600;line-height:1.3}
+.authcard h2{font-size:20px;font-weight:700;line-height:1.3}
 .authcard p{color:var(--sub);font-size:14.5px;line-height:1.5;margin-top:4px}
 .authcard .bigbtn{background:var(--accent-yt-fill);color:#fff;border-radius:999px;padding:14px 26px;font-size:16px;font-weight:600;min-height:56px}
 .authcard .ghostbtn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:52px}
@@ -141,12 +153,14 @@ main{padding:14px 18px 30px}
 .jfpanel input{width:100%;margin-top:7px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;color:var(--text);font-size:16px;padding:14px 16px;min-height:56px;outline:none}
 .jfpanel input:focus{border-color:var(--accent-jf)}
 .jfpanel .bigbtn{width:100%;margin-top:22px;background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:15px;font-size:16.5px;font-weight:700;min-height:58px}
+.jfpanel input:focus{border-color:var(--accent-jf)}
 .jfpanel .err{color:#ff8a80;font-size:14.5px;margin-top:12px;min-height:20px;line-height:1.45}
-.acctrow{display:flex;align-items:center;gap:12px;padding:14px 2px 2px;flex-wrap:wrap}
+.acctrow{display:flex;align-items:center;gap:12px;padding:16px 2px 2px;flex-wrap:wrap}
+.acctrow .chip{background:transparent;border:1px solid var(--line)}
 .acctrow .who{font-size:16px;font-weight:600}
 .acctrow .srv{color:var(--sub);font-size:14px}
 .acctrow .sp{flex:1}
-.shelfhead{font-size:20px;font-weight:700;margin:26px 0 12px}
+.shelfhead{font-size:20px;font-weight:700;margin:28px 0 12px}
 .shelf{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
 .shelf::-webkit-scrollbar{display:none}
 .pcard{flex:none;width:158px;cursor:pointer}
@@ -156,11 +170,9 @@ main{padding:14px 18px 30px}
 .pcard{width:158px}
 .pcard.wide{width:264px}
 .pcard img{width:100%;height:100%;display:block;object-fit:cover}
-.jfsearch{display:flex;gap:10px;margin-top:16px}
-.jfsearch input{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:12px;color:var(--text);font-size:16px;padding:13px 16px;min-height:54px;outline:none}
-.jfsearch input:focus{border-color:var(--accent-jf)}
-.jfsearch .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:12px;padding:0 22px;font-size:16px;font-weight:700;min-height:54px}
-.jfsort{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--sub);font-size:14.5px}
+.jftoolbar{display:flex;align-items:center;gap:12px;margin-top:18px;flex-wrap:wrap}
+.jftoolbar .chips{flex:1;min-width:0;padding:0}
+.jftoolbar .jfsort{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:14.5px;flex:none}
 .jfsort select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:10px 12px;min-height:48px}
 .jfhero{position:relative;border-radius:14px;overflow:hidden;background:var(--surface-2);aspect-ratio:16/7;margin-top:14px}
 .jfhero img{width:100%;height:100%;display:block;object-fit:cover}
@@ -171,10 +183,21 @@ main{padding:14px 18px 30px}
 .jfmeta{color:var(--sub);font-size:15px;margin-top:14px;line-height:1.5}
 .jfmeta b{color:var(--text);font-weight:600}
 .jfoverview{font-size:16px;line-height:1.6;margin-top:10px;max-width:860px}
-.jfcast{color:var(--sub);font-size:14.5px;margin-top:10px;line-height:1.55}
-.jfbtns{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;align-items:center}
-.jfbtns .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:14px 28px;font-size:16.5px;font-weight:700;min-height:56px}
-.jfbtns .btn{min-height:52px}
+.jfcast{margin-top:16px}
+.castlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px 24px;margin-top:8px}
+.castlist .cm{font-size:15px;line-height:1.45}
+.castlist .cm .role{color:var(--sub);font-size:13.5px}
+.secthead{font-size:19px;font-weight:700;margin:26px 0 4px}
+.jfbtns{margin-top:20px}
+.jfbtns .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.jfbtns .row + .row{margin-top:14px}
+.jfbtns .row.opts{padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.jfbtns .row.toggles .btn{background:var(--surface);border:1px solid var(--line)}
+.jfbtns .btn{min-height:52px;display:inline-flex;align-items:center;gap:8px}
+.jfbtns .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
+.jfbtns .btn[aria-pressed="true"]{background:var(--accent-jf-fill);color:#fff;border-color:transparent}
+.jfbtns .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:14px 30px;font-size:16.5px;font-weight:700;min-height:56px;display:inline-flex;align-items:center;gap:10px}
+.jfbtns .bigbtn svg{width:20px;height:20px;fill:#fff;flex:none}
 .jfbtns select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:11px 12px;min-height:52px;max-width:250px}
 .jfbtns label{color:var(--sub);font-size:14px}
 .eplist{display:flex;flex-direction:column;gap:10px;margin-top:6px}
@@ -188,7 +211,8 @@ main{padding:14px 18px 30px}
 .eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px}
 .eprow .emeta{color:var(--sub);font-size:13.5px;margin-top:5px}
 .eprow .tick{flex:none;color:#69d58a;font-size:19px;padding-top:2px}
-#vDetails{margin-top:20px;max-width:980px}
+#vDetails{margin-top:24px;max-width:980px}
+#vDetails .secthead{margin-top:0}
 .vstats{color:var(--sub);font-size:15px}
 .vstats b{color:var(--text);font-weight:600}
 .vchapters{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -198,7 +222,7 @@ main{padding:14px 18px 30px}
 .vdesc.open{max-height:none}
 .vdescbox .btn{margin-top:10px}
 .vcbox{margin-top:22px}
-.vchead{font-size:19px;font-weight:700;margin-bottom:12px}
+.vchead{font-size:19px;font-weight:700;margin-bottom:4px}
 .vcnote{color:var(--sub);font-size:14.5px}
 .vcomment{display:flex;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .vcomment .vav{flex:none;width:40px;height:40px;border-radius:50%;background:var(--surface-2);overflow:hidden}
@@ -208,6 +232,7 @@ main{padding:14px 18px 30px}
 .vcomment .vmeta b{color:var(--text);font-weight:600;font-size:14px}
 .vcomment .vtext{font-size:15px;line-height:1.55;margin-top:3px;white-space:pre-wrap;word-break:break-word}
 .vcomment .vlikes{color:var(--sub);font-size:13.5px;margin-top:5px}
+.vcomment .vbadge{display:inline-block;background:var(--surface-2);border-radius:999px;padding:2px 9px;font-size:12.5px;font-weight:600;color:var(--text);margin-left:6px}
 .pcard .ptitle{font-size:14.5px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pcard .psub{color:var(--sub);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .progbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
@@ -218,13 +243,19 @@ main{padding:14px 18px 30px}
 .tabfade{animation:tabin 180ms ease-out}
 @keyframes tabin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 
+@media (max-width:900px){
+  header{flex-wrap:wrap;gap:12px}
+  .searchwrap{order:3;flex-basis:100%}
+  .searchpill{max-width:none}
+}
 @media (max-width:640px){
   .logo .wordmark{display:none}
   header{gap:10px;padding:8px 12px}
   main{padding:12px 12px 26px}
   .grid{grid-template-columns:1fr}
-  .tabseg button{padding:12px 18px}
+  .tabseg button{padding:12px 16px}
   .authcard{margin:12px 12px 0}
+  .hometoolbar{flex-wrap:wrap}
 }
 </style>
 </head>
@@ -234,32 +265,7 @@ main{padding:14px 18px 30px}
   <div class="logo" id="logoHome" title="TeslaDrive home">
     <div class="play"></div><div class="wordmark">TeslaDrive</div>
   </div>
-  <div class="searchwrap">
-    <div class="searchpill">
-      <input id="q" type="text" placeholder="Search" autocomplete="off">
-      <button id="btnSearch" aria-label="Search">
-        <svg viewBox="0 0 24 24"><path d="M20.87 20.17l-5.59-5.59A8.5 8.5 0 1 0 14.28 15.28l5.59 5.59a.5.5 0 0 0 .7 0l.3-.3a.5.5 0 0 0 0-.7zM5 10.5a5.5 5.5 0 1 1 11 0 5.5 5.5 0 0 1-11 0z"/></svg>
-      </button>
-    </div>
-  </div>
-  <div class="headctl">
-    <select id="region" aria-label="Region">
-      <option value="US" selected>US</option><option value="CA">CA</option>
-      <option value="GB">GB</option><option value="DE">DE</option>
-      <option value="JP">JP</option><option value="AU">AU</option>
-    </select>
-    <select id="quality" aria-label="Quality">
-      <option value="360">360p</option>
-      <option value="480">480p</option>
-      <option value="720" selected>720p</option>
-      <option value="1080">1080p (heavy)</option>
-    </select>
-  </div>
-</header>
-<div class="safety">Passenger use only while the car is moving — the driver must never watch or operate this.</div>
-
-<nav class="tabbar" id="tabBar" aria-label="Source">
-  <div class="tabseg">
+  <nav class="tabseg" id="tabBar" aria-label="Source">
     <button id="tabBtnYt" data-tab="youtube" class="active">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.6 7.2a2.7 2.7 0 0 0-1.9-1.9C18 4.8 12 4.8 12 4.8s-6 0-7.7.5A2.7 2.7 0 0 0 2.4 7.2 28.3 28.3 0 0 0 2 12a28.3 28.3 0 0 0 .4 4.8 2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.7.5 7.7.5s6 0 7.7-.5a2.7 2.7 0 0 0 1.9-1.9A28.3 28.3 0 0 0 22 12a28.3 28.3 0 0 0-.4-4.8zM10 15.2V8.8l5.2 3.2z"/></svg>
       YouTube
@@ -268,12 +274,28 @@ main{padding:14px 18px 30px}
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2h11A2.5 2.5 0 0 1 20 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5zM10 8.6v6.8c0 .8.9 1.3 1.6.9l5-3.4a1.05 1.05 0 0 0 0-1.8l-5-3.4c-.7-.4-1.6.1-1.6.9z"/></svg>
       Jellyfin
     </button>
+  </nav>
+  <div class="searchwrap">
+    <div class="searchpill">
+      <input id="q" type="text" placeholder="Search YouTube" autocomplete="off">
+      <button id="btnSearch" aria-label="Search">
+        <svg viewBox="0 0 24 24"><path d="M20.87 20.17l-5.59-5.59A8.5 8.5 0 1 0 14.28 15.28l5.59 5.59a.5.5 0 0 0 .7 0l.3-.3a.5.5 0 0 0 0-.7zM5 10.5a5.5 5.5 0 1 1 11 0 5.5 5.5 0 0 1-11 0z"/></svg>
+      </button>
+    </div>
   </div>
-</nav>
+</header>
+<div class="safety">Passenger use only while the car is moving — the driver must never watch or operate this.</div>
 
 <div id="homeView">
   <div class="authcard" id="ytAuthCard" hidden></div>
-  <div class="chips" id="chips"></div>
+  <div class="hometoolbar">
+    <div class="chips" id="chips"></div>
+    <select id="region" aria-label="Trending region">
+      <option value="US" selected>US</option><option value="CA">CA</option>
+      <option value="GB">GB</option><option value="DE">DE</option>
+      <option value="JP">JP</option><option value="AU">AU</option>
+    </select>
+  </div>
   <main>
     <div class="statusline" id="statusLine"></div>
     <div class="grid" id="grid"></div>
@@ -301,20 +323,18 @@ main{padding:14px 18px 30px}
         <span class="sp"></span>
         <button class="chip" id="jfDisconnect">Disconnect</button>
       </div>
-      <div class="jfsearch">
-        <input id="jfSearchQ" type="text" placeholder="Search your library…" autocomplete="off">
-        <button class="bigbtn" id="jfSearchBtn">Search</button>
-      </div>
       <div id="jfShelves"></div>
-      <div class="chips" id="jfLibChips" style="padding-left:0;padding-right:0"></div>
-      <div class="jfsort" id="jfSortRow" hidden>
-        <label for="jfSort">Sort</label>
-        <select id="jfSort">
-          <option value="added">Recently added</option>
-          <option value="name">Name</option>
-          <option value="year">Year</option>
-        </select>
-        <span id="jfSortNote"></span>
+      <div class="jftoolbar">
+        <div class="chips" id="jfLibChips"></div>
+        <div class="jfsort" id="jfSortRow" hidden>
+          <label for="jfSort">Sort</label>
+          <select id="jfSort">
+            <option value="added">Recently added</option>
+            <option value="name">Name</option>
+            <option value="year">Year</option>
+          </select>
+          <span id="jfSortNote"></span>
+        </div>
       </div>
       <div class="statusline" id="jfStatus"></div>
       <div class="jfgrid" id="jfGrid"></div>
@@ -355,32 +375,39 @@ main{padding:14px 18px 30px}
     </div>
     <div class="bufbar"><div id="bufFill"></div><div id="bufPlay"></div></div>
     <div class="watchctl">
-      <button class="btn btn-primary" id="npPause" disabled>&#10074;&#10074; Pause</button>
-      <button class="btn" id="npResume" disabled>Resume</button>
-      <button class="btn" id="btnBack10" disabled>&#8722;10s</button>
-      <button class="btn" id="btnFwd10" disabled>+10s</button>
-      <button class="btn btn-minor" id="npStop">Stop</button>
-      <label for="vol">Sound</label>
-      <input type="range" id="vol" min="0" max="100" value="100">
-      <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
-      <select id="ccLang" aria-label="Caption language" hidden></select>
-      <span id="ccOffsetWrap" hidden>
-        <button class="btn" id="ccOffMinus" aria-label="Subtitles earlier">&#8722;0.5s</button>
-        <span id="ccOffVal" style="min-width:52px;text-align:center;display:inline-block">CC 0.0s</span>
-        <button class="btn" id="ccOffPlus" aria-label="Subtitles later">+0.5s</button>
-      </span>
-      <select id="audioSel" aria-label="Audio track" hidden></select>
-      <select id="qualityWatch" aria-label="Quality">
-        <option value="360">360p</option>
-        <option value="480">480p</option>
-        <option value="720" selected>720p</option>
-        <option value="1080">1080p (heavy)</option>
-      </select>
-      <span class="npstate" id="npState">Idle</span>
-      <span id="npFps">0 FPS</span>
-      <span id="npSpeed" title="Download speed"></span>
+      <div class="row">
+        <button class="btn btn-primary" id="npPause" disabled>Pause</button>
+        <button class="btn" id="npResume" disabled>Resume</button>
+        <button class="btn" id="btnBack10" disabled>&#8722;10s</button>
+        <button class="btn" id="btnFwd10" disabled>+10s</button>
+        <button class="btn btn-minor" id="npStop">Stop</button>
+        <span class="sp"></span>
+        <label for="vol">Sound</label>
+        <input type="range" id="vol" min="0" max="100" value="100">
+      </div>
+      <div class="row">
+        <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
+        <select id="ccLang" aria-label="Caption language" hidden></select>
+        <span id="ccOffsetWrap" hidden>
+          <button class="btn" id="ccOffMinus" aria-label="Subtitles earlier">&#8722;0.5s</button>
+          <span id="ccOffVal" style="min-width:52px;text-align:center;display:inline-block">CC 0.0s</span>
+          <button class="btn" id="ccOffPlus" aria-label="Subtitles later">+0.5s</button>
+        </span>
+        <select id="audioSel" aria-label="Audio track" hidden></select>
+        <select id="qualityWatch" aria-label="Quality">
+          <option value="360">360p</option>
+          <option value="480">480p</option>
+          <option value="720" selected>720p</option>
+          <option value="1080">1080p (heavy)</option>
+        </select>
+        <span class="sp"></span>
+        <span class="npstate" id="npState">Idle</span>
+        <span class="stat" id="npFps">0 FPS</span>
+        <span class="stat" id="npSpeed" title="Download speed"></span>
+      </div>
     </div>
     <div id="vDetails" hidden>
+      <div class="secthead">About this video</div>
       <div class="vstats" id="vStats"></div>
       <div class="vchapters" id="vChapters"></div>
       <div class="vdescbox">

@@ -216,7 +216,7 @@
         // can stall for tens of seconds (debrid source pace),
         // and a 45s cushion drained to silence live. 75s absorbs
         // typical stalls without unbounded memory.
-        while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec() > 75) await sleep(150);
+        while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec(self.carriesVideo ? 'video' : 'audio') > 75) await sleep(150);
         if (self.aborted || gen !== (self._gen || 0)) return;
         var r = await reader.read();
         if (r.done) break;
@@ -382,6 +382,16 @@
     this.duration = (typeof info.duration === 'number' && info.duration > 0) ? info.duration : null;
     this.pausedPos = Math.max(0, startSec || 0);
     this.dropUntilUs = this.pausedPos * 1e6;
+    // A resume load starts the feeds at byte 0, but the target is
+    // mid-file: once every feed has its init segment cached and its
+    // fragment index (so a byte jump is possible), jump straight
+    // there instead of decoding-and-dropping everything from 0.
+    // For a resume minutes in, that decode-drop is minutes of
+    // "Buffering…" with no first frame (seen live 2026-12-14:
+    // resume at 552s, full-file 200 fetch, firstFrame false at
+    // 6s and 15s). Restart-seek streams (HLS/remux) already start
+    // at the target server-side, so they need no client jump.
+    this._pendingStartSeek = (startSec > 0 && info.seekMode !== 'restart') ? startSec : null;
     try {
       this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       this.gain = this.audioCtx.createGain();
@@ -395,7 +405,7 @@
       onChunk: function (kind, chunk) { self._onChunk(kind, chunk); },
       onEnded: function () { self._onFeedEnded(); },
       onError: function (e) { self._fatal(e); },
-      queueAheadSec: function () { return self._queueAheadSec(); },
+      queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
     };
     if (byKind.av) {
       var fav = new TrackFeed(this._abs(byKind.av.url), feedHooks);
@@ -486,20 +496,46 @@
     if (this._chase && chunk.timestamp < (this._chase.target - 1) * 1e6) return;
     if (kind === 'video') this.vQueue.push(chunk); else this.aQueue.push(chunk);
     this._pumpDecoders();
+    // Fire a pending resume jump as soon as it is possible: every
+    // feed has its init segment and fragment index, and the video
+    // decoder exists (so the seek doesn't stack onto a still-pending
+    // decoder rebuild). If the conditions never arrive, playback
+    // proceeds as before (decode-drop from 0) — the fix can only
+    // make the start faster, never slower.
+    if (this._pendingStartSeek != null && this.vdec && this.feeds.length && this.feeds.every(function (f) { return f.initDone && f.fragments && f.fragments.length; })) {
+      var t = this._pendingStartSeek;
+      this._pendingStartSeek = null;
+      this.seekTo(t);
+    }
   };
 
-  WCPlayer.prototype._queueAheadSec = function () {
+  WCPlayer.prototype._queueAheadSec = function (kind) {
     // While a seek chase is active the feeds must pull as fast as
     // the network allows — the parsed index can only reach the seek
     // target if the bytes arrive.
     if (this._chase) return 0;
     var pos = this.position();
     var ahead = 0;
-    if (this.vQueue.length) {
+    // Per-kind gating: a feed's pump is gated ONLY by its own
+    // kind's tail. The shared (max-of-both) version deadlocked
+    // after every jump — the audio feed (small, fast) parses to
+    // end-of-file in ~2s, its tail sits hundreds of seconds ahead
+    // of the frozen playhead, the gate closes for BOTH pumps, the
+    // video pump never delivers the target fragment, no new chunks
+    // arrive, _pumpDecoders never runs, and the already-queued
+    // video chunks (including keepable frames past the drop
+    // cutoff) sit unfed with the decoder idle. The clock never
+    // starts, and only another seek restarts the race (seen live
+    // 2026-12-14: resume at 2201s, jump fired in ~1s, 81 frames
+    // out then frozen, aq 2568, vq 38 unfed, frames 0 — and Ian's
+    // production seeks with aq 3203, vq 0). Audio is ~1.2MB per
+    // 75s, so capping it separately costs nothing; video keeps
+    // its 75s cushion.
+    if ((!kind || kind === 'video') && this.vQueue.length) {
       var last = this.vQueue[this.vQueue.length - 1];
       ahead = Math.max(ahead, last.timestamp / 1e6 - pos);
     }
-    if (this.aQueue.length) {
+    if ((!kind || kind === 'audio') && this.aQueue.length) {
       var la = this.aQueue[this.aQueue.length - 1];
       ahead = Math.max(ahead, la.timestamp / 1e6 - pos);
     }
@@ -731,7 +767,7 @@
         onChunk: function (k, c) { self._onChunk(k, c); },
         onEnded: function () { self._onFeedEnded(); },
         onError: function (e) { self._fatal(e); },
-        queueAheadSec: function () { return self._queueAheadSec(); },
+        queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
       };
       var tracks = (this.info && this.info.tracks) || [];
       var byKind = {};

@@ -132,6 +132,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
 /* ---- sign-in card ---- */
 .authcard{margin:16px auto 0;max-width:1280px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px 22px;display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.authcard[hidden]{display:none}
 .authcard .grow{flex:1;min-width:220px}
 .authcard h2{font-size:20px;font-weight:700;line-height:1.3}
 .authcard p{color:var(--sub);font-size:14.5px;line-height:1.5;margin-top:4px}
@@ -193,7 +194,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .jfbtns .row + .row{margin-top:14px}
 .jfbtns .row.opts{padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
 .jfbtns .row.toggles .btn{background:var(--surface);border:1px solid var(--line)}
-.jfbtns .btn{min-height:52px;display:inline-flex;align-items:center;gap:8px}
+.jfbtns .btn{min-height:52px;display:inline-flex;align-items:center;gap:8px;padding:12px 18px}
 .jfbtns .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
 .jfbtns .btn[aria-pressed="true"]{background:var(--accent-jf-fill);color:#fff;border-color:transparent}
 .jfbtns .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:14px 30px;font-size:16.5px;font-weight:700;min-height:56px;display:inline-flex;align-items:center;gap:10px}

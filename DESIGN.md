@@ -52,4 +52,7 @@ and size carry emphasis.
 - Selection color, focus ring (2 px accent outline, offset 2 px),
   and scrollbars are themed from the tokens.
 - Motion: one authored moment — the tab content cross-fade/slide,
-  180 ms ease-out. Nothing else animates by default.
+  180 ms ease-out. Nothing else animates by default. All motion
+  (including the skeleton pulse and the tab transition) is disabled
+  under `prefers-reduced-motion` — in a moving car, unneeded motion
+  is distraction.

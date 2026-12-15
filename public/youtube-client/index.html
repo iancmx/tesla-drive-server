@@ -137,30 +137,24 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .authcard .grow{flex:1;min-width:220px}
 .authcard h2{font-size:20px;font-weight:700;line-height:1.3}
 .authcard p{color:var(--sub);font-size:14.5px;line-height:1.5;margin-top:4px}
-.authcard .bigbtn{background:var(--accent-yt-fill);color:#fff;border-radius:999px;padding:14px 26px;font-size:16px;font-weight:600;min-height:56px}
+.authcard .bigbtn{background:var(--accent-fill);color:#fff;border-radius:999px;padding:14px 26px;font-size:16px;font-weight:600;min-height:56px}
 .authcard .ghostbtn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px}
 .devcode{font-size:40px;font-weight:700;letter-spacing:.14em;font-variant-numeric:tabular-nums;line-height:1.1}
-.devurl{font-size:19px;font-weight:600;color:var(--accent-yt)}
+.devurl{font-size:19px;font-weight:600;color:var(--accent)}
 .qrwrap{margin:16px auto 0;text-align:center}
 .qrwrap img{width:180px;height:180px;background:#fff;padding:8px;border-radius:12px}
 .qrwrap p{margin:8px 0 0;font-size:14px;color:var(--sub)}
-.acctav{width:44px;height:44px;border-radius:50%;background:var(--accent-yt);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700;flex:none}
+.acctav{width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700;flex:none}
 
 /* ---- Jellyfin ---- */
 .jfwrap{max-width:1200px;margin:0 auto;padding:6px 18px 30px}
-.jfpanel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:560px;margin:18px auto}
-.jfpanel h2{font-size:22px;font-weight:700}
-.jfpanel p{color:var(--sub);font-size:15px;line-height:1.55;margin-top:6px}
-.jfpanel label{display:block;font-size:15px;font-weight:500;margin-top:16px}
-.jfpanel input{width:100%;margin-top:7px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;color:var(--text);font-size:16px;padding:14px 16px;min-height:56px;outline:none}
-.jfpanel input:focus{border-color:var(--accent-jf)}
-.jfpanel .bigbtn{width:100%;margin-top:22px;background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:15px;font-size:16.5px;font-weight:700;min-height:58px}
-.jfpanel .err{color:#ff8a80;font-size:14.5px;margin-top:12px;min-height:20px;line-height:1.45}
-.acctrow{display:flex;align-items:center;gap:12px;padding:16px 2px 2px;flex-wrap:wrap}
-.acctrow .chip{background:transparent;border:1px solid var(--line)}
-.acctrow .who{font-size:16px;font-weight:600}
-.acctrow .srv{color:var(--sub);font-size:15px}
-.acctrow .sp{flex:1}
+.authcard .form{flex:1;min-width:300px}
+.authcard label{display:block;font-size:15px;font-weight:500;margin-top:14px}
+.authcard label:first-child{margin-top:0}
+.authcard input{width:100%;margin-top:7px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;color:var(--text);font-size:16px;padding:14px 16px;min-height:56px;outline:none}
+.authcard input:focus{border-color:var(--accent)}
+.authcard .form .bigbtn{margin-top:22px}
+.authcard .err{color:#ff8a80;font-size:14.5px;margin-top:12px;min-height:20px;line-height:1.45}
 .shelfhead{font-size:20px;font-weight:700;margin:28px 0 12px}
 .shelf{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
 .shelf::-webkit-scrollbar{display:none}
@@ -305,25 +299,28 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
 <div id="jfView" hidden>
   <div class="jfwrap">
-    <div class="jfpanel" id="jfConnect">
-      <h2>Connect to Jellyfin</h2>
-      <p>Your server, your library. The password is used once to sign in and is never stored — TeslaDrive keeps only the session token.</p>
-      <label for="jfUrl">Server address</label>
-      <input id="jfUrl" type="url" placeholder="http://192.168.1.10:8096" autocomplete="off">
-      <label for="jfUser">Username</label>
-      <input id="jfUser" type="text" autocomplete="off">
-      <label for="jfPass">Password</label>
-      <input id="jfPass" type="password" autocomplete="off">
-      <button class="bigbtn" id="jfConnectBtn">Connect</button>
-      <div class="err" id="jfErr"></div>
+    <div class="authcard" id="jfConnect">
+      <div class="grow">
+        <h2>Your Jellyfin library, in the car</h2>
+        <p>Sign in once with your Jellyfin account. The password is used once to sign in and is never stored — TeslaDrive keeps only the session token.</p>
+      </div>
+      <div class="form">
+        <label for="jfUrl">Server address</label>
+        <input id="jfUrl" type="url" placeholder="http://192.168.1.10:8096" autocomplete="off">
+        <label for="jfUser">Username</label>
+        <input id="jfUser" type="text" autocomplete="off">
+        <label for="jfPass">Password</label>
+        <input id="jfPass" type="password" autocomplete="off">
+        <button class="bigbtn" id="jfConnectBtn">Connect</button>
+        <div class="err" id="jfErr"></div>
+      </div>
+    </div>
+    <div class="authcard" id="jfAccount" hidden>
+      <div class="acctav" id="jfAcctAv">J</div>
+      <div class="grow"><h2 id="jfAcctName">Jellyfin</h2><p id="jfAcctSrv"></p></div>
+      <button class="ghostbtn" id="jfSignOut">Sign out</button>
     </div>
     <div id="jfHome" hidden>
-      <div class="acctrow">
-        <span class="who" id="jfWho"></span>
-        <span class="srv" id="jfSrv"></span>
-        <span class="sp"></span>
-        <button class="chip" id="jfDisconnect">Disconnect</button>
-      </div>
       <div id="jfShelves"></div>
       <div class="jftoolbar">
         <div class="chips" id="jfLibChips"></div>
@@ -1855,13 +1852,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     startPlayback(play, startAt);
   }
   function jfTabShown() {
-    if (jfSess) { $('jfConnect').hidden = true; $('jfHome').hidden = false; jfLoadHome(); }
+    if (jfSess) { $('jfConnect').hidden = true; $('jfAccount').hidden = false; $('jfHome').hidden = false; jfLoadHome(); }
     else if (!jfBooted) {
       // A server-side env connection also counts as connected.
       fetch(withKey('/api/v2/providers')).then(function (r) { return r.json(); }).then(function (p) {
         if (p && p.providers && p.providers.jellyfin && p.providers.jellyfin.ready) {
           jfSess = { session: '', env: true, userName: '', serverName: 'Jellyfin', url: p.providers.jellyfin.url || '' };
-          $('jfConnect').hidden = true; $('jfHome').hidden = false; jfLoadHome();
+          $('jfConnect').hidden = true; $('jfAccount').hidden = false; $('jfHome').hidden = false; jfLoadHome();
         }
       }).catch(function () {});
     }
@@ -1886,9 +1883,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     });
   }
   function jfLoadHome() {
-    $('jfWho').textContent = jfSess.userName ? ('Signed in as ' + jfSess.userName) : 'Jellyfin';
-    $('jfSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
-    $('jfDisconnect').style.display = jfSess.env ? 'none' : '';
+    // Signed-in account card: same shape as the YouTube signed-in
+    // card (avatar, name, server line, Sign out). Env sessions have
+    // no sign-out — the server owns that connection.
+    $('jfAcctName').textContent = jfSess.userName ? jfSess.userName : 'Jellyfin';
+    $('jfAcctAv').textContent = (jfSess.userName || 'J').charAt(0).toUpperCase();
+    $('jfAcctSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
+    $('jfSignOut').style.display = jfSess.env ? 'none' : '';
     jfLoadShelves();
     var chips = $('jfLibChips');
     chips.innerHTML = '';
@@ -2187,6 +2188,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfSess = { session: d.session, userName: d.user.name, serverName: d.server.name, url: d.server.url };
       try { localStorage.setItem('jfSession', JSON.stringify(jfSess)); } catch (e) {}
       $('jfConnect').hidden = true;
+      $('jfAccount').hidden = false;
       $('jfHome').hidden = false;
       jfLoadHome();
     }).catch(function () {
@@ -2195,7 +2197,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       $('jfErr').textContent = 'Could not reach TeslaDrive\'s server.';
     });
   };
-  $('jfDisconnect').onclick = function () {
+  $('jfSignOut').onclick = function () {
     var sid = jfSid();
     jfSess = null;
     try { localStorage.removeItem('jfSession'); } catch (e) {}
@@ -2204,6 +2206,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       body: JSON.stringify({ jf: sid }),
     }).catch(function () {});
     $('jfHome').hidden = true;
+    $('jfAccount').hidden = true;
     $('jfConnect').hidden = false;
   };
   // Progress reporting: what makes Continue Watching and watched

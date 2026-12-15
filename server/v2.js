@@ -104,6 +104,13 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
   // subtitle-extraction jobs). A test or standalone caller that does
   // not pass one gets a local limiter with the same shape.
   const ffLimit = ffmpegLimit || createLimiter(2, 10000);
+  // Live remuxes are stream-copy only (no re-encode, near-zero CPU),
+  // so they get their own small limiter: one live play spawns two
+  // ffmpeg processes (one per feed), and sharing the Jellyfin
+  // limiter would let a single live play block both remux/subtitle
+  // slots. Two slots = one live play at a time; a second live play
+  // gets 503 'busy' rather than queueing behind Jellyfin work.
+  const liveFfLimit = createLimiter(2, 10000);
 
   // ---- media range proxy -------------------------------------------
   // Remux pipe: the source serves a container the player cannot
@@ -162,6 +169,77 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     });
     ff.on('close', (code) => {
       console.log('[v2] remux done code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
+        (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
+      releaseOnce();
+      if (!res.writableEnded) res.end();
+    });
+    ff.stdout.pipe(res);
+    req.on('close', () => { releaseOnce(); try { ff.kill('SIGKILL'); } catch (e) {} });
+  }
+
+
+  // ---- YouTube live remux ----------------------------------------
+  // Live streams arrive as HLS playlists of MPEG-TS segments (no
+  // EXT-X-MAP, no fMP4), so the fMP4-only feeder cannot play them.
+  // ffmpeg reads the manifest directly and stream-copies it into
+  // fragmented MP4: video and audio are never re-encoded (H.264/AAC
+  // in, same out). Two processes per play — one per feed — because
+  // the player wants separate video/audio byte streams. Each reads
+  // the same manifest within milliseconds, so both start on the
+  // same segment (verified in the rig: identical first sq=).
+  // The TS audio is ADTS-framed; copying it to MP4 needs the
+  // aac_adtstoasc bitstream filter, or the muxer dies on the first
+  // audio packet ("Malformed AAC bitstream"). -re paces the reads
+  // to realtime (see below). When the stream ends the playlist
+  // gains EXT-X-ENDLIST,
+  // ffmpeg exits 0, the pipe ends, and the client shows "Stream
+  // ended". A non-zero exit is a failure, not an ending; it still
+  // ends the pipe (the client cannot tell them apart yet), but the
+  // exit code is logged here so it stays visible.
+  async function proxyLiveRemux(req, res, entry) {
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') return res.end();
+    let releaseFfmpeg = null;
+    try {
+      releaseFfmpeg = await liveFfLimit.acquire();
+    } catch (e) {
+      if (!res.headersSent) res.status(503).json({ ok: false, error: 'busy', detail: 'Server is busy — try again in a moment.' });
+      return;
+    }
+    let released = false;
+    const releaseOnce = () => { if (!released) { released = true; releaseFfmpeg(); } };
+    const track = entry.track === 'audio' ? 'audio' : 'video';
+    // -re paces packet reads to realtime. Without it the HLS
+    // demuxer dumps the whole DVR window in bursts and then waits
+    // 10-25s for the playlist to advance — the byte flow stalls
+    // long enough to underrun the player's buffer at startup
+    // (measured in the rig: 790KB, then nothing for 25s). With -re
+    // the output is a steady ~256KB fragment every ~5s. The cost
+    // is ~15s more behind the live edge (the demuxer starts 3
+    // segments back and -re will not race ahead to catch up), which
+    // is invisible to the viewer.
+    const args = ['-hide_banner', '-loglevel', 'error', '-re', '-i', entry.url];
+    if (track === 'video') args.push('-map', '0:v:0', '-c:v', 'copy', '-an');
+    else args.push('-map', '0:a:0', '-c:a', 'copy', '-bsf:a', 'aac_adtstoasc', '-vn');
+    args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-frag_duration', '2000000',
+      '-f', 'mp4', 'pipe:1');
+    const ff = spawn(process.env.FFMPEG || 'ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const t0 = Date.now();
+    let sent = 0;
+    let errTail = '';
+    ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-600); });
+    ff.stdout.on('data', (c) => { sent += c.length; });
+    console.log('[v2] live remux start track=' + track + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
+    ff.on('error', (e) => {
+      console.error('[v2] live remux spawn failed: ' + e.message);
+      releaseOnce();
+      if (!res.headersSent) res.status(502).json({ ok: false, error: 'remux-unavailable' });
+      else res.destroy();
+    });
+    ff.on('close', (code) => {
+      console.log('[v2] live remux done track=' + track + ' code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
         (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
       releaseOnce();
       if (!res.writableEnded) res.end();
@@ -476,6 +554,7 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     if (!entry) return res.status(404).json({ ok: false, error: 'media-token-expired' });
     if (entry.kind === 'remux') return proxyRemux(req, res, entry);
     if (entry.kind === 'hls') return proxyHls(req, res, entry);
+    if (entry.kind === 'live') return proxyLiveRemux(req, res, entry);
     const headers = {};
     if (req.headers.range) headers.Range = req.headers.range;
     let retried = false;
@@ -670,6 +749,21 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     return { video, audio: audios[0], heights: [...new Set(videos.map((f) => f.height))].sort((a, b) => b - a) };
   }
 
+  // Live streams have no DASH files: every playable format is a
+  // muxed HLS manifest (m3u8_native) carrying H.264 + AAC. Pick by
+  // height like VOD. (Verified on ABC News Live: 91=144p, 92=240p,
+  // 93=360p, 94=480p, 95=720p — itags vary by stream, so select on
+  // protocol/codecs/height, never on itag numbers.)
+  function pickLiveYouTubeTrack(info, quality) {
+    const cands = (info.formats || []).filter((f) =>
+      f.protocol === 'm3u8_native' && f.vcodec && f.vcodec.startsWith('avc1') &&
+      f.acodec && f.acodec.startsWith('mp4a') && f.height && f.url);
+    if (!cands.length) return null;
+    cands.sort((a, b) => (b.height - a.height) || ((b.tbr || 0) - (a.tbr || 0)));
+    const want = parseInt(quality, 10) || 720;
+    return cands.find((f) => f.height <= want) || cands[cands.length - 1];
+  }
+
   // ---- YouTube captions ----------------------------------------------
   // yt-dlp's -J carries `subtitles` (manual) and `automatic_captions`
   // (YouTube ASR), each lang -> format list. We hand the client a token
@@ -778,7 +872,41 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
       const t0 = Date.now();
       let info = await resolveYouTubeFormats(id);
       if (info.is_live) {
-        return res.status(422).json({ ok: false, error: 'live-not-supported', detail: 'Live streams are not supported by the modern player yet.' });
+        const live = pickLiveYouTubeTrack(info, quality);
+        if (!live) {
+          return res.status(422).json({ ok: false, error: 'no-live-formats', detail: 'This live stream has no H.264/AAC format the player can use.' });
+        }
+        // Manifest URLs expire (~6h); the token refresh re-resolves
+        // the same itag so a long watch survives expiry. (The pipe
+        // itself does not re-resolve mid-stream — a manifest expiring
+        // mid-play ends that feed; see proxyLiveRemux.)
+        const mkLiveRefresh = (itag) => async () => {
+          const fresh = await resolveYouTubeFormats(id);
+          const f = (fresh.formats || []).find((x) => String(x.format_id) === String(itag));
+          if (!f || !f.url) throw new Error('live format gone on re-resolve');
+          return f.url;
+        };
+        const heights = [...new Set((info.formats || [])
+          .filter((f) => f.protocol === 'm3u8_native' && f.vcodec && f.vcodec.startsWith('avc1') && f.height)
+          .map((f) => f.height))].sort((a, b) => b - a);
+        const vTok = putMediaToken({ kind: 'live', track: 'video', url: live.url, mime: 'video/mp4', refresh: mkLiveRefresh(live.format_id) });
+        const aTok = putMediaToken({ kind: 'live', track: 'audio', url: live.url, mime: 'audio/mp4', refresh: mkLiveRefresh(live.format_id) });
+        console.log('[v2] stream-info live v=' + id + ' q=' + live.height + 'p itag=' + live.format_id + ' resolve=' + (Date.now() - t0) + 'ms');
+        return res.json({
+          ok: true, provider: 'youtube', id,
+          title: info.title || '', duration: null, live: true, seekMode: 'restart',
+          tracks: [
+            { kind: 'video', codec: live.vcodec, width: live.width, height: live.height,
+              bitrate: Math.round((live.tbr || 0) * 1000), url: '/api/v2/media/' + vTok, fragments: null },
+            { kind: 'audio', codec: live.acodec, bitrate: live.abr ? Math.round(live.abr * 1000) : null,
+              sampleRate: live.asr || 44100, channels: 2, language: live.language || null, url: '/api/v2/media/' + aTok, fragments: null },
+          ],
+          heights,
+          // Live captions are untested (the caption tracks for a live
+          // video point at live caption streams); CC stays off for
+          // live in v1 rather than offering a broken track.
+          captions: [],
+        });
       }
       let picked = pickYouTubeTracks(info, quality);
       if (!picked) {
@@ -811,6 +939,149 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
       console.error('[v2] stream-info v=' + id + ' failed: ' + (e.type || 'error') +
         (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
       res.status(502).json({ ok: false, error: e.type || 'resolve-failed', detail: e.stderr || '' });
+    }
+  });
+
+  // ---- YouTube live chat -------------------------------------------
+  // Stateless relay over YouTube's internal (youtubei) API — no
+  // OAuth, no sign-in, read-only. First call fetches the live_chat
+  // page, parses ytInitialData for the seed messages + the first
+  // invalidation continuation + the web API key; later calls POST
+  // get_live_chat with the continuation the previous call returned.
+  // Proven against real streams in the rig (2026-12-15): the initial
+  // page carries ~26-73 recent messages, polls return ~5 new ones
+  // per ~15s on a busy chat and 0 on a quiet one, with a fresh
+  // continuation each time. A stream with chat off answers with a
+  // messageRenderer ("Chat is disabled for this live stream") and
+  // no liveChatRenderer — that is an explicit chat-disabled state,
+  // not an error.
+  const LIVE_CHAT_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'; // public web-client key; prefer the one scraped from the page
+  const liveChatKeys = new Map(); // videoId -> {apiKey, visitorData}
+  function liveChatCachePut(id, val) {
+    if (liveChatKeys.size >= 20) liveChatKeys.delete(liveChatKeys.keys().next().value);
+    liveChatKeys.set(id, val);
+  }
+  // Brace-match a JSON object starting at s[i] === '{'.
+  function jsonObjectAt(s, i) {
+    let depth = 0, instr = false, esc = false;
+    for (let j = i; j < s.length; j++) {
+      const c = s[j];
+      if (instr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') instr = false;
+      } else if (c === '"') instr = true;
+      else if (c === '{') depth++;
+      else if (c === '}') { depth--; if (!depth) return s.slice(i, j + 1); }
+    }
+    return null;
+  }
+  // openUpstream with a timeout and a collected body. The timeout
+  // matters here: a hung chat fetch would otherwise pile up behind
+  // the client's 5s poll loop.
+  function fetchTextUpstream(urlStr, { method = 'GET', headers = {}, body = null, timeoutMs = 20000 } = {}) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let req = null;
+      const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(to); fn(v); } };
+      const to = setTimeout(() => {
+        try { if (req) req.destroy(new Error('timeout')); } catch (e) {}
+        done(reject, new Error('upstream timeout'));
+      }, timeoutMs);
+      openUpstream(urlStr, { method, headers, body }).then(({ req: r, up }) => {
+        req = r;
+        const chunks = [];
+        up.on('data', (c) => chunks.push(c));
+        up.on('end', () => done(resolve, { status: up.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+        up.on('error', (e) => done(reject, e));
+      }).catch((e) => done(reject, e));
+    });
+  }
+  function liveChatRunsText(runs) {
+    return (runs || []).map((r) => (typeof r.text === 'string' ? r.text : '')).join('');
+  }
+  function liveChatParseMessages(actions) {
+    const out = [];
+    for (const a of actions || []) {
+      const item = (a && a.addChatItemAction && a.addChatItemAction.item) || null;
+      if (!item) continue;
+      const r = item.liveChatTextMessageRenderer || item.liveChatPaidMessageRenderer || null;
+      if (!r) continue; // memberships, stickers, polls, banners: not text chat
+      const authorName = r.authorName || {};
+      const author = authorName.simpleText || liveChatRunsText(authorName.runs) || 'Unknown';
+      const text = liveChatRunsText(r.message && r.message.runs);
+      const badges = (r.authorBadges || []).map((b) => (b.liveChatAuthorBadgeRenderer || {}).tooltip || '').filter(Boolean);
+      const photo = (r.authorPhoto && r.authorPhoto.thumbnails) || [];
+      out.push({
+        author,
+        authorChannelId: r.authorExternalChannelId || null,
+        avatar: photo.length ? photo[photo.length - 1].url : null,
+        text,
+        badges,
+        isOwner: badges.some((b) => /owner/i.test(b)),
+        isModerator: badges.some((b) => /moderator/i.test(b)),
+        amount: r.purchaseAmountText ? (r.purchaseAmountText.simpleText || liveChatRunsText(r.purchaseAmountText.runs) || null) : null,
+        timestamp: r.timestampUsec ? Math.round(Number(r.timestampUsec) / 1000) : Date.now(),
+      });
+    }
+    return out;
+  }
+  function liveChatContinuation(lc) {
+    const conts = (lc && lc.continuations) || [];
+    for (const c of conts) {
+      if (c.invalidationContinuationData && c.invalidationContinuationData.continuation) return c.invalidationContinuationData.continuation;
+    }
+    for (const c of conts) {
+      if (c.reloadContinuationData && c.reloadContinuationData.continuation) return c.reloadContinuationData.continuation;
+    }
+    return null;
+  }
+
+  app.get('/api/v2/live-chat', async (req, res) => {
+    const id = String(req.query.v || '');
+    if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+    const continuation = String(req.query.continuation || '');
+    try {
+      const key = liveChatKeys.get(id);
+      if (continuation && key) {
+        // Poll: ask youtubei for what arrived since the last call.
+        const body = JSON.stringify({ context: { client: { clientName: 'WEB', clientVersion: '2.20240111.09.00', ...(key.visitorData ? { visitorData: key.visitorData } : {}) } }, continuation });
+        const { status, text } = await fetchTextUpstream('https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key=' + key.apiKey,
+          { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) }, body });
+        if (status < 200 || status >= 300) throw new Error('youtubei HTTP ' + status);
+        const doc = JSON.parse(text);
+        const lc = (doc.continuationContents || {}).liveChatContinuation || null;
+        if (!lc) throw new Error('no liveChatContinuation in youtubei response');
+        const msgs = liveChatParseMessages(lc.actions).slice(-50);
+        return res.json({ ok: true, chatEnabled: true, messages: msgs, nextContinuation: liveChatContinuation(lc) });
+      }
+      // Seed: load the live_chat page, parse ytInitialData. (Also
+      // the fallback when a poll arrives with no cached key, e.g.
+      // after a server restart — the client just gets the seed
+      // again and keeps polling from the fresh continuation.)
+      const { status, text: html } = await fetchTextUpstream('https://www.youtube.com/live_chat?v=' + id);
+      if (status < 200 || status >= 300) throw new Error('live_chat page HTTP ' + status);
+      const apiKey = (/\"INNERTUBE_API_KEY\"\s*:\s*\"([^\"]+)\"/.exec(html) || [])[1] || LIVE_CHAT_KEY;
+      const visitorData = (/\"visitorData\"\s*:\s*\"([^\"]+)\"/.exec(html) || [])[1] || null;
+      liveChatCachePut(id, { apiKey, visitorData });
+      const idx = html.indexOf('ytInitialData');
+      if (idx < 0) throw new Error('no ytInitialData on live_chat page');
+      const raw = jsonObjectAt(html, html.indexOf('{', idx));
+      if (!raw) throw new Error('unparsable ytInitialData');
+      const init = JSON.parse(raw);
+      const contents = init.contents || {};
+      if (contents.messageRenderer) {
+        // "Chat is disabled for this live stream." (and friends)
+        const msg = liveChatRunsText((contents.messageRenderer.text || {}).runs);
+        return res.json({ ok: true, chatEnabled: false, detail: msg || 'Chat is disabled for this live stream.', messages: [], nextContinuation: null });
+      }
+      const lc = contents.liveChatRenderer || null;
+      if (!lc) return res.json({ ok: true, chatEnabled: false, detail: 'Live chat is not available for this stream.', messages: [], nextContinuation: null });
+      const msgs = liveChatParseMessages(lc.actions).slice(-50);
+      return res.json({ ok: true, chatEnabled: true, messages: msgs, nextContinuation: liveChatContinuation(lc) });
+    } catch (e) {
+      console.error('[v2] live-chat v=' + id + ' failed: ' + e.message);
+      return res.status(502).json({ ok: false, error: 'chat-unavailable', detail: 'Live chat could not be loaded.' });
     }
   });
 

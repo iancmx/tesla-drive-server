@@ -378,10 +378,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     <div class="watchctl">
       <div class="row">
         <button class="btn btn-primary" id="npPause" disabled>Pause</button>
-        <button class="btn" id="npResume" disabled>Resume</button>
         <button class="btn" id="btnBack10" disabled>&#8722;10s</button>
         <button class="btn" id="btnFwd10" disabled>+10s</button>
-        <button class="btn btn-minor" id="npStop">Stop</button>
         <span class="sp"></span>
         <label for="vol">Sound</label>
         <input type="range" id="vol" min="0" max="100" value="100">
@@ -448,7 +446,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // needs around it.
   var playSeq = 0, durationSec = null, isLiveStream = false;
   var baseTimeSec = 0, scrubbing = false, seekInFlight = false;
-  var lastItem = null, lastPosSec = 0, lastWasLive = false; // remembered on Stop so Resume can restart there
   // YouTube watch progress, local to this browser only: videoId ->
   // {pos, dur, at}. Jellyfin has its own server-side resume; this is
   // for YouTube videos, which have none. Capped at ~200 entries.
@@ -909,7 +906,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     npCh.className = 'watchchannel' + (curChannelId ? ' link' : '');
     npCh.onclick = curChannelId ? function () { openChannel(curChannelId, curChannelName, true); } : null;
     $('npState').textContent = baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…';
-    $('npResume').disabled = true;
     updateSeekUI();
 
     // Details panel (YouTube): stats, description, chapters, and —
@@ -1463,23 +1459,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   function stopPlayback() {
-    // Remember where we were so Resume can restart at the same spot.
-    if (cur) { lastItem = cur; lastPosSec = currentPosition(); lastWasLive = isLiveStream; }
+    // Back leaves the player: halt everything. The position is
+    // already recorded continuously (YouTube local progress,
+    // Jellyfin server-side resume), so Play picks up where you
+    // left off — no separate Resume step.
     playSeq++;
     teardownStreams();
     cur = null; curId = null;
     durationSec = null; isLiveStream = false;
     baseTimeSec = 0; seekInFlight = false; scrubbing = false;
-    $('npResume').disabled = !lastItem;
-    $('npState').textContent = lastItem ? 'Stopped at ' + fmtDur(lastPosSec) + ' — tap Resume' : 'Stopped';
+    $('npState').textContent = 'Stopped';
     updateSeekUI();
-  }
-
-  function resumePlayback() {
-    if (!lastItem) return;
-    var it = lastItem, pos = lastWasLive ? 0 : lastPosSec;
-    lastItem = null; lastPosSec = 0;
-    startPlayback(it, pos);
   }
 
   function togglePause() {
@@ -1494,8 +1484,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   $('npPause').onclick = togglePause;
-  $('npStop').onclick = stopPlayback;
-  $('npResume').onclick = resumePlayback;
   $('btnBack').onclick = showHome;
   $('logoHome').onclick = function () { if ($('watchView').style.display === 'block') showHome(); };
   $('vol').oninput = function () {

@@ -874,6 +874,15 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
       if (info.is_live) {
         const live = pickLiveYouTubeTrack(info, quality);
         if (!live) {
+          // Log what yt-dlp actually returned: a pick failure with
+          // no format list in the logs is undiagnosable (Dec 15:
+          // pinned yt-dlp 2026.10.26 returned no muxed live formats
+          // at all for a 60fps stream, while 2026.12.12 returns
+          // 91/92/93/94/300/301 — the version, not the stream).
+          const fmts = info.formats || [];
+          console.error('[v2] stream-info live v=' + id + ' no-live-formats: n=' + fmts.length +
+            ' protos=' + [...new Set(fmts.map((f) => f.protocol))].join(',') +
+            ' ids=' + fmts.map((f) => f.format_id).join(','));
           return res.status(422).json({ ok: false, error: 'no-live-formats', detail: 'This live stream has no H.264/AAC format the player can use.' });
         }
         // Manifest URLs expire (~6h); the token refresh re-resolves

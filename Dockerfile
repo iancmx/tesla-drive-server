@@ -8,7 +8,7 @@
 # releases (pinned via YT_DLP_VERSION; no Python needed).
 FROM node:22-bookworm-slim
 
-ARG YT_DLP_VERSION=2026.10.26
+ARG YT_DLP_VERSION=2026.12.12
 
 ENV NODE_ENV=production \
     PORT=8742 \

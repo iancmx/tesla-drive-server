@@ -1642,10 +1642,22 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     if (token) h += ', Token="' + token + '"';
     return h;
   }
-  // A stable DeviceId per server+user: Jellyfin keys sessions off it,
-  // so it must never change between logins (and never collide).
+  // Fallback DeviceId per server+user, for clients that don't send
+  // their own. NOTE: this is identical for every browser, and the
+  // server (Remux, like Jellyfin) ends a device's earlier tokens on
+  // its next sign-in — so two browsers sharing this ID log each
+  // other out. The web client therefore generates a per-browser ID
+  // (localStorage) and sends it at sign-in; see jfClientDeviceId.
   function jfDeviceId(baseUrl, username) {
     return 'td-' + crypto.createHash('sha256').update(baseUrl + '|' + username).digest('hex').slice(0, 24);
+  }
+  // The browser's own DeviceId, if it sent a sane one. It lands in
+  // an Authorization header, so keep it to a tight charset/length;
+  // anything else falls back to the shared deterministic ID.
+  function jfClientDeviceId(body, baseUrl, username) {
+    const id = String((body && body.deviceId) || '');
+    if (/^[A-Za-z0-9._-]{8,128}$/.test(id)) return id;
+    return jfDeviceId(baseUrl, username);
   }
 
   // A jf client: { baseUrl, token, userId, keyForUrl } — keyForUrl is
@@ -1811,14 +1823,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
             : 'That server address is not a valid public http(s) URL.' });
       }
     }
+    const deviceId = jfClientDeviceId(body, baseUrl, username);
     try {
       const r = await fetchJson(baseUrl + '/Users/AuthenticateByName', {
         method: 'POST',
-        headers: { Authorization: jfAuthHeader(jfDeviceId(baseUrl, username), null), 'Content-Type': 'application/json' },
+        headers: { Authorization: jfAuthHeader(deviceId, null), 'Content-Type': 'application/json' },
         body: JSON.stringify({ Username: username, Pw: password }),
       });
       if (!r || !r.AccessToken || !r.User) throw new Error('unexpected auth response');
-      const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken, deviceId: jfDeviceId(baseUrl, username) };
+      const client = { baseUrl, token: r.AccessToken, userId: r.User.Id, keyForUrl: r.AccessToken, deviceId };
       const sid = crypto.randomBytes(18).toString('base64url');
       let serverName = '';
       try {

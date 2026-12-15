@@ -2564,6 +2564,28 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         });
       }).catch(function () {});
   }
+  // This browser's own Jellyfin DeviceId, generated once and kept.
+  // The server ends a device's earlier tokens on its next sign-in,
+  // so if every browser shared one DeviceId, signing in on the
+  // phone would log the car out (and vice versa). Per-browser IDs
+  // keep each sign-in's session alive independently.
+  function jfBrowserDeviceId() {
+    try {
+      var id = localStorage.getItem('jfDeviceId');
+      if (id) return id;
+      var rand = '';
+      if (window.crypto && crypto.getRandomValues) {
+        var bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        for (var i = 0; i < bytes.length; i++) rand += ('0' + bytes[i].toString(16)).slice(-2);
+      } else {
+        for (var j = 0; j < 32; j++) rand += Math.floor(Math.random() * 16).toString(16);
+      }
+      id = 'td-' + rand;
+      localStorage.setItem('jfDeviceId', id);
+      return id;
+    } catch (e) { return ''; }
+  }
   $('jfConnectBtn').onclick = function () {
     var url = $('jfUrl').value.trim(), user = $('jfUser').value.trim(), pass = $('jfPass').value;
     $('jfErr').textContent = '';
@@ -2572,7 +2594,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('jfConnectBtn').textContent = 'Connecting…';
     fetch(withKey('/api/v2/jellyfin/connect'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url, username: user, password: pass }),
+      body: JSON.stringify({ url: url, username: user, password: pass, deviceId: jfBrowserDeviceId() }),
     }).then(function (r) { return r.json(); }).then(function (d) {
       $('jfConnectBtn').disabled = false;
       $('jfConnectBtn').textContent = 'Connect';

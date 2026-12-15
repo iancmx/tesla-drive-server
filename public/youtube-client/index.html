@@ -503,6 +503,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
     return AVATAR_COLORS[h % AVATAR_COLORS.length];
   }
+  // Drawn icons (one SVG style); no unicode glyphs or emoji stand
+  // in for icons anywhere in the UI.
+  var ICONS = {
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.87l10-6.5a1 1 0 0 0 0-1.74l-10-6.5A1 1 0 0 0 8 5.5z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.4v14H7zM13.6 5H17v14h-3.4z"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 16.2 5.4 12.4a1.2 1.2 0 0 0-1.7 1.7l4.6 4.6a1.2 1.2 0 0 0 1.7 0l9.7-9.7a1.2 1.2 0 0 0-1.7-1.7z"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 2.6 5 6 5c2 0 3.4 1.1 4.2 2.3h3.6C14.6 6.1 16 5 18 5c3.4 0 5.1 3.4 3.6 6.8C19.5 16.4 12 21 12 21z"/></svg>',
+    heartFill: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>',
+    star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3 1.1-6.5L2.6 9.3l6.5-.9z"/></svg>',
+  };
   function thumb(id, img) {
     img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
     img.onerror = function () {
@@ -783,7 +793,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var pb = $('npPause');
     if (pb) {
       var wcPausedNow = !!(wcActive && wcPlayer && wcPlayer.paused);
-      pb.textContent = wcPausedNow ? '▶ Resume' : '❚❚ Pause';
+      pb.innerHTML = (wcPausedNow ? ICONS.play + ' Resume' : ICONS.pause + ' Pause');
       pb.disabled = !(wcActive && wcPlayer && !isLiveStream);
     }
     var bf = $('bufFill'), bp = $('bufPlay');
@@ -1003,13 +1013,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var auth = document.createElement('b'); auth.textContent = c.author;
         meta.appendChild(auth);
         if (c.timeText) meta.appendChild(document.createTextNode(' · ' + c.timeText));
-        if (c.pinned) meta.appendChild(document.createTextNode(' · 📌 Pinned'));
+        if (c.pinned) {
+          var pin = document.createElement('span'); pin.className = 'vbadge'; pin.textContent = 'Pinned';
+          meta.appendChild(pin);
+        }
         body.appendChild(meta);
         var tx = document.createElement('div'); tx.className = 'vtext'; tx.textContent = c.text;
         body.appendChild(tx);
         if (c.likeCount) {
           var lk = document.createElement('div'); lk.className = 'vlikes';
-          lk.textContent = '👍 ' + fmtCount(c.likeCount) + (c.hearted ? ' · ❤️ by the creator' : '');
+          lk.textContent = fmtCount(c.likeCount) + ' likes' + (c.hearted ? ' · Liked by the creator' : '');
           body.appendChild(lk);
         }
         row.appendChild(body);
@@ -1038,7 +1051,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     setBufferingUI(true, 'Buffering…');
     var url = it.provider === 'jellyfin'
       ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
-      : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('quality').value);
+      : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('qualityWatch').value);
     fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (info) {
       if (token !== playSeq) return;
       if (!info || !info.ok) {
@@ -1500,19 +1513,32 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     seekTo(target);
   };
 
-  function syncQuality(fromEl, toEl) {
-    toEl.value = fromEl.value;
-    if (cur) startPlayback(cur, currentPosition());
-  }
-  $('quality').onchange = function () { syncQuality($('quality'), $('qualityWatch')); };
-  $('qualityWatch').onchange = function () { syncQuality($('qualityWatch'), $('quality')); };
+  // One quality control (in the watch view); changing it restarts
+  // the stream at the current position at the new quality.
+  $('qualityWatch').onchange = function () { if (cur) startPlayback(cur, currentPosition()); };
 
-  // ---- Tabs ---------------------------------------------------------
+  // ---- Tabs + unified search ---------------------------------------
+  // One search bar in the header searches whichever tab is active:
+  // YouTube search on the YouTube tab, library search on the
+  // Jellyfin tab. The old second Jellyfin search box is gone.
   var curTab = 'youtube';
   try { if (localStorage.getItem('teslaTab') === 'jellyfin') curTab = 'jellyfin'; } catch (e) {}
+  function updateSearchUI() {
+    var q = $('q');
+    q.placeholder = curTab === 'jellyfin' ? 'Search your library…' : 'Search YouTube';
+    document.body.setAttribute('data-tab', curTab);
+  }
+  function doUnifiedSearch() {
+    var q = $('q').value.trim();
+    if (curTab === 'jellyfin') { jfDoSearch(q); return; }
+    setActiveChip('');
+    doSearch(q, 'Search');
+  }
   function showTab(name) {
     curTab = name;
     try { localStorage.setItem('teslaTab', name); } catch (e) {}
+    $('q').value = '';
+    updateSearchUI();
     $('tabBtnYt').classList.toggle('active', name === 'youtube');
     $('tabBtnJf').classList.toggle('active', name === 'jellyfin');
     var onYt = name === 'youtube';
@@ -1913,8 +1939,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
   $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
-  function jfDoSearch() {
-    var q = $('jfSearchQ').value.trim();
+  function jfDoSearch(q) {
+    q = String(q == null ? $('q').value : q).trim();
     if (!q) return;
     var grid = $('jfGrid');
     grid.innerHTML = '';
@@ -1926,8 +1952,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
-  $('jfSearchBtn').onclick = jfDoSearch;
-  $('jfSearchQ').onkeydown = function (e) { if (e.key === 'Enter') jfDoSearch(); };
 
   // ---- Jellyfin detail page -----------------------------------------
   // One page per title: hero art, bio, cast, play/resume with the
@@ -1975,7 +1999,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var meta = [];
     if (it.year) meta.push('<b>' + it.year + '</b>');
     if (it.officialRating) meta.push(it.officialRating);
-    if (it.rating) meta.push('★ ' + it.rating.toFixed(1));
+    if (it.rating) meta.push('<span style="display:inline-flex;align-items:center;gap:4px;vertical-align:-3px">' + ICONS.star.replace('<svg ', '<svg width="15" height="15" ') + it.rating.toFixed(1) + '</span>');
     if (it.duration) meta.push(fmtDur(it.duration));
     if (it.genres && it.genres.length) meta.push(it.genres.join(' · '));
     if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) meta.push('<b>' + it.playedPct + '% watched</b>');
@@ -1983,27 +2007,31 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('jfDetailMeta').innerHTML = meta.join(' &nbsp;·&nbsp; ');
     $('jfDetailOverview').textContent = it.overview || '';
     $('jfDetailCast').innerHTML = (it.cast && it.cast.length)
-      ? '<b style="color:var(--text)">Cast</b><br>' + it.cast.map(function (c) {
-          return c.name + (c.role ? ' <span style="opacity:.75">as ' + c.role + '</span>' : '');
-        }).join('<br>')
+      ? '<div class="secthead">Cast</div><div class="castlist">' + it.cast.map(function (c) {
+          return '<div class="cm"><b>' + c.name + '</b>' + (c.role ? '<div class="role">' + c.role + '</div>' : '');
+        }).join('') + '</div>'
       : '';
-    // Controls
+    // Controls, grouped: play actions, then playback options
+    // (audio / subtitles), then library toggles — one job per row.
     var btns = $('jfDetailBtns');
     btns.innerHTML = '';
+    var playRow = document.createElement('div'); playRow.className = 'row';
+    var optsRow = document.createElement('div'); optsRow.className = 'row opts';
+    var togRow = document.createElement('div'); togRow.className = 'row toggles';
     var playable = it.type !== 'Series';
     var audioSel = null, subSel = null;
     if (playable) {
       var playBtn = document.createElement('button');
       playBtn.className = 'bigbtn';
       var resumable = it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30;
-      playBtn.textContent = resumable ? ('▶ Resume ' + fmtDur(it.resumeSec)) : '▶ Play';
+      playBtn.innerHTML = ICONS.play + (resumable ? ' Resume ' + fmtDur(it.resumeSec) : ' Play');
       playBtn.onclick = function () {
         var extra = {};
         if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
         if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
         jfPlayItem(it, extra);
       };
-      btns.appendChild(playBtn);
+      playRow.appendChild(playBtn);
       if (resumable) {
         var fromStart = document.createElement('button');
         fromStart.className = 'btn';
@@ -2016,11 +2044,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
           startPlayback(play, 0);
         };
-        btns.appendChild(fromStart);
+        playRow.appendChild(fromStart);
       }
       var streams = it.streams || { audio: [], subtitles: [] };
       if (streams.audio.length > 1) {
-        var al = document.createElement('label'); al.textContent = 'Audio'; btns.appendChild(al);
+        var al = document.createElement('label'); al.textContent = 'Audio'; optsRow.appendChild(al);
         audioSel = document.createElement('select');
         streams.audio.forEach(function (a) {
           var o = document.createElement('option');
@@ -2028,10 +2056,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           if (a.isDefault) o.selected = true;
           audioSel.appendChild(o);
         });
-        btns.appendChild(audioSel);
+        optsRow.appendChild(audioSel);
       }
       if (streams.subtitles.length) {
-        var sl = document.createElement('label'); sl.textContent = 'Subtitles'; btns.appendChild(sl);
+        var sl = document.createElement('label'); sl.textContent = 'Subtitles'; optsRow.appendChild(sl);
         subSel = document.createElement('select');
         var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
         subSel.appendChild(none);
@@ -2040,43 +2068,48 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           o.value = s.index; o.textContent = s.title;
           subSel.appendChild(o);
         });
-        btns.appendChild(subSel);
+        optsRow.appendChild(subSel);
       }
     }
+    btns.appendChild(playRow);
+    if (optsRow.children.length) btns.appendChild(optsRow);
     var watchedBtn = document.createElement('button');
     watchedBtn.className = 'btn';
-    watchedBtn.textContent = it.played ? '✓ Watched' : 'Mark watched';
+    watchedBtn.innerHTML = it.played ? ICONS.check + ' Watched' : 'Mark watched';
+    watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
     watchedBtn.onclick = function () {
       var next = !it.played;
       fetch(withKey('/api/v2/jellyfin/played'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
       }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } watchedBtn.textContent = next ? '✓ Watched' : 'Mark watched'; jfRenderDetail(it); }
+        if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } jfRenderDetail(it); }
       }).catch(function () {});
     };
-    btns.appendChild(watchedBtn);
+    togRow.appendChild(watchedBtn);
     var favBtn = document.createElement('button');
     favBtn.className = 'btn';
-    favBtn.textContent = it.favourite ? '♥ Favourite' : '♡ Favourite';
+    favBtn.innerHTML = (it.favourite ? ICONS.heartFill : ICONS.heart) + ' Favourite';
+    favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
     favBtn.onclick = function () {
       var next = !it.favourite;
       fetch(withKey('/api/v2/jellyfin/favourite'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
       }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.ok) { it.favourite = next; favBtn.textContent = next ? '♥ Favourite' : '♡ Favourite'; }
+        if (d && d.ok) { it.favourite = next; favBtn.innerHTML = (next ? ICONS.heartFill : ICONS.heart) + ' Favourite'; favBtn.setAttribute('aria-pressed', next ? 'true' : 'false'); }
       }).catch(function () {});
     };
-    btns.appendChild(favBtn);
+    togRow.appendChild(favBtn);
     if (it.type === 'Series') jfRenderSeries(it);
     else if (it.type === 'Episode' && it.seriesId) {
       var goBtn = document.createElement('button');
       goBtn.className = 'btn';
       goBtn.textContent = 'Go to series';
       goBtn.onclick = function () { jfOpenDetail(it.seriesId); };
-      btns.appendChild(goBtn);
+      togRow.appendChild(goBtn);
     }
+    btns.appendChild(togRow);
     // More Like This
     fetch(withKey(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(it.id)))).then(function (r) { return r.json(); }).then(function (d) {
       if (jfDetailId !== it.id || !d || !d.ok || !d.items || !d.items.length) return;
@@ -2141,7 +2174,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
             ep.resumeSec ? 'Resume ' + fmtDur(ep.resumeSec) : null].filter(Boolean).join(' · ');
           body.appendChild(em);
           row.appendChild(body);
-          if (ep.played) { var tick = document.createElement('div'); tick.className = 'tick'; tick.textContent = '✓'; row.appendChild(tick); }
+          if (ep.played) { var tick = document.createElement('div'); tick.className = 'tick'; tick.innerHTML = ICONS.check; tick.querySelector('svg').setAttribute('width', '20'); tick.querySelector('svg').setAttribute('height', '20'); row.appendChild(tick); }
           row.onclick = function () { jfPlayItem(ep); };
           list.appendChild(row);
         });
@@ -2210,10 +2243,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // own visibility; this only applies to the home surfaces).
   if (curTab === 'jellyfin') showTab('jellyfin');
 
-  $('btnSearch').onclick = function () { setActiveChip(''); doSearch($('q').value, 'Search'); };
-  $('q').onkeydown = function (e) { if (e.key === 'Enter') $('btnSearch').click(); };
+  $('btnSearch').onclick = doUnifiedSearch;
+  $('q').onkeydown = function (e) { if (e.key === 'Enter') doUnifiedSearch(); };
   $('region').onchange = function () { setActiveChip('All'); loadTrending(); };
 
+  updateSearchUI();
   if (/QtCarBrowser|Tesla/i.test(navigator.userAgent)) setStatus('Tesla detected — loading trending...');
   loadTrending();
 })();

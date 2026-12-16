@@ -137,6 +137,18 @@
             var ot = parseInt(String(t.codec).split('.')[2], 10);
             cfg.description = buildASC(isNaN(ot) ? 2 : ot, cfg.sampleRate, cfg.channels);
           }
+          // mp4box reports ffmpeg-written audio tracks as bare
+          // "mp4a.40" (no object type): AudioDecoder.isConfigSupported
+          // rejects that string, so no decoder is ever created and
+          // the stream is silent — YouTube live remux, 2026-12-15
+          // (beacons: adec null, aFed 0, video playing fine).
+          // Complete the codec from the ASC's audioObjectType
+          // (first 5 bits of the description): AAC-LC -> mp4a.40.2.
+          var cparts = String(cfg.codec || '').split('.');
+          if (cparts.length === 2 && cparts[0] === 'mp4a' && cfg.description && cfg.description.length) {
+            var aot = (cfg.description[0] >> 3) & 0x1f;
+            if (aot) cfg.codec = cfg.codec + '.' + aot;
+          }
           cfg.descLen = cfg.description ? cfg.description.length : 0;
         }
         file.setExtractionOptions(t.id, kind, { nbSamples: 24 });

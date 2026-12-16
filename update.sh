@@ -16,6 +16,33 @@
 set -eu
 cd "$(dirname "$0")"
 
+# The auto-update guard rebuilds only when HEAD is behind origin/main.
+# If the pull below succeeds but the build then fails, HEAD has already
+# advanced, so every later guard run sees "nothing new" and exits — the
+# deploy is stuck forever with no error anywhere. Roll HEAD back to the
+# pre-pull commit on any failure before the new container is running,
+# so the next guard run retries the deploy instead of no-oping.
+# Rollback is only armed when tracked files are clean, so it can never
+# discard local edits on this machine (.env and config/ are untracked
+# or gitignored and are untouched by the reset either way).
+BEFORE="$(git rev-parse HEAD 2>/dev/null || true)"
+DEPLOYED=0
+rollback_on_failure() {
+  status=$?
+  if [ "$status" -ne 0 ] && [ "$DEPLOYED" -eq 0 ] && [ -n "$BEFORE" ] \
+     && [ "$(git rev-parse HEAD 2>/dev/null || true)" != "$BEFORE" ]; then
+    echo "!! Deploy failed after pulling — rolling HEAD back to $BEFORE"
+    echo "!! so the auto-update guard retries instead of seeing nothing new."
+    git reset --hard "$BEFORE" >/dev/null
+  fi
+  exit "$status"
+}
+if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+  trap rollback_on_failure EXIT
+else
+  echo "!! Tracked files have local changes — failure rollback not armed."
+fi
+
 echo "==> Pulling latest code"
 git pull --ff-only
 
@@ -60,6 +87,9 @@ else
   echo ""
   docker run $RUN_ARGS tesla-drive
 fi
+
+# New container is running: the deploy landed, disarm the rollback.
+DEPLOYED=1
 
 echo "==> Verifying"
 sleep 2

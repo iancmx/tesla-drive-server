@@ -4,9 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<title>TeslaDrive — YouTube for Tesla</title>
+<title>TeslaDrive — Video for Tesla</title>
+<link rel="icon" type="image/png" href="logo.png">
 <!--
-  TeslaDrive YouTube client.
+  TeslaDrive video client (YouTube + Jellyfin).
   Playback architecture adapted from tesla-video-drive by madpowah (MIT)
   https://github.com/madpowah/tesla-video-drive
 
@@ -34,8 +35,7 @@ button:disabled{opacity:.45;cursor:default}
 /* ---- header ---- */
 header{position:sticky;top:0;z-index:50;background:var(--bg);display:flex;align-items:center;gap:20px;padding:10px 20px;border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:8px;flex:none;cursor:pointer;min-height:56px}
-.logo .play{width:34px;height:24px;background:var(--red);border-radius:6px;position:relative;flex:none}
-.logo .play::after{content:"";position:absolute;left:13px;top:6px;border-style:solid;border-width:6px 0 6px 10px;border-color:transparent transparent transparent #fff}
+.logo img{width:36px;height:36px;border-radius:10px;flex:none}
 .logo .wordmark{font-size:20px;font-weight:700;letter-spacing:-.6px;white-space:nowrap}
 .searchwrap{flex:1;display:flex;justify-content:center}
 .searchpill{display:flex;width:100%;max-width:640px;height:56px;background:var(--surface);border:1px solid var(--line);border-radius:999px;overflow:hidden}
@@ -271,7 +271,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
 <header>
   <div class="logo" id="logoHome" title="TeslaDrive home">
-    <div class="play"></div><div class="wordmark">TeslaDrive</div>
+    <img src="logo.png" alt="TeslaDrive"><div class="wordmark">TeslaDrive</div>
   </div>
   <nav class="tabseg" id="tabBar" aria-label="Source">
     <button id="tabBtnYt" data-tab="youtube" class="active">

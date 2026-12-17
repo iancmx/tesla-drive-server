@@ -410,13 +410,19 @@ app.get('/api/session', (req, res) => {
   res.json({ ok: true, cookies: hasCookies() });
 });
 
-app.get('/api/feed', async (req, res) => {
-  const kind = String(req.query.kind || '');
+// Shared by /api/feed and the /api/v2/home fallback (v2.js calls
+// it via the fetchFeed passed to registerV2) so the yt-dlp feed
+// call lives in exactly one place. Throws an Error carrying
+// .status/.error/.detail; returns the mapped results otherwise.
+async function fetchPersonalFeed(kind) {
   const url = PERSONAL_FEEDS[kind];
-  if (!url) return res.status(400).json({ ok: false, error: 'Unknown feed' });
+  if (!url) {
+    const e = new Error('Unknown feed'); e.status = 400; e.error = 'unknown-feed'; throw e;
+  }
   if (!hasCookies()) {
-    return res.status(400).json({ ok: false, error: 'no-cookies',
-      detail: 'add cookies.txt (your logged-in YouTube session) to the config folder to use personalized feeds' });
+    const e = new Error('no-cookies'); e.status = 400; e.error = 'no-cookies';
+    e.detail = 'add cookies.txt (your logged-in YouTube session) to the config folder to use personalized feeds';
+    throw e;
   }
   try {
     const out = await ytDlp(['--flat-playlist', '--playlist-end', '30', '--no-warnings', '-J',
@@ -424,28 +430,46 @@ app.get('/api/feed', async (req, res) => {
     const data = JSON.parse(out);
     const results = (data.entries || []).map(mapFlatEntry).filter(Boolean);
     if (!results.length) {
+      const e = new Error('empty feed'); e.status = 502;
       if (kind === 'foryou') {
         // The recommended tab is personalization-only: signed out it
         // parses but yields nothing (verified). Empty on a request
         // WITH cookies means the session didn't take — or YouTube
         // stopped serving this surface this way; say so plainly
         // rather than blaming the cookies outright.
-        return res.status(502).json({ ok: false, error: 'feed-empty',
-          detail: 'YouTube returned no recommendations — if this persists with freshly exported cookies, the For You surface may not be readable this way' });
+        e.error = 'feed-empty';
+        e.detail = 'YouTube returned no recommendations — if this persists with freshly exported cookies, the For You surface may not be readable this way';
+      } else {
+        // A live session with subscriptions never returns an empty
+        // feed; empty here means YouTube treated us as signed out.
+        e.error = 'session-expired';
+        e.detail = 'YouTube returned nothing for this feed — the saved cookies are likely stale; re-export cookies.txt';
       }
-      // A live session with subscriptions never returns an empty
-      // feed; empty here means YouTube treated us as signed out.
-      return res.status(502).json({ ok: false, error: 'session-expired',
-        detail: 'YouTube returned nothing for this feed — the saved cookies are likely stale; re-export cookies.txt' });
+      throw e;
     }
+    return results;
+  } catch (e) {
+    if (e.error) throw e;
+    const authish = e.type === 'bot-blocked' || /sign in|login|cookies/i.test(String(e.stderr || ''));
+    const err = new Error(e.message); err.status = 502;
+    if (authish) {
+      err.error = 'session-expired';
+      err.detail = 'YouTube rejected the saved session — re-export cookies.txt from your logged-in browser';
+    } else {
+      err.error = e.type || 'feed-failed';
+      err.detail = e.stderr || '';
+    }
+    throw err;
+  }
+}
+
+app.get('/api/feed', async (req, res) => {
+  const kind = String(req.query.kind || '');
+  try {
+    const results = await fetchPersonalFeed(kind);
     res.json({ ok: true, source: 'yt-dlp', kind, results });
   } catch (e) {
-    const authish = e.type === 'bot-blocked' || /sign in|login|cookies/i.test(String(e.stderr || ''));
-    if (authish) {
-      return res.status(502).json({ ok: false, error: 'session-expired',
-        detail: 'YouTube rejected the saved session — re-export cookies.txt from your logged-in browser' });
-    }
-    res.status(502).json({ ok: false, error: e.type || 'feed-failed', detail: e.stderr || '' });
+    res.status(e.status || 502).json({ ok: false, error: e.error || 'feed-failed', detail: e.detail || '' });
   }
 });
 
@@ -572,7 +596,7 @@ app.get('/api/channel', async (req, res) => {
 // (remux pipe + subtitle extraction) run at once, the rest wait up
 // to 10s, then fail fast with `busy` (security audit 2026-12-14).
 const ffmpegLimit = createLimiter(2, 10000);
-registerV2(app, { ytDlp, ffmpegLimit });
+registerV2(app, { ytDlp, ffmpegLimit, fetchFeed: fetchPersonalFeed });
 
 // ==========================================================================
 // HTTP(S) server

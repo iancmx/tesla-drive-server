@@ -62,6 +62,8 @@ select{background:var(--surface);color:var(--text);border:1px solid var(--line);
 /* ---- home grid ---- */
 main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .statusline{color:var(--sub);font-size:15px;min-height:20px;margin-bottom:12px}
+#moreRow{text-align:center;padding:8px 0 28px}
+#moreRow .state{padding:12px 16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:30px 16px}
 .card{cursor:pointer}
 .card:active{transform:scale(.985)}
@@ -305,6 +307,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   <main>
     <div class="statusline" id="statusLine"></div>
     <div class="grid" id="grid"></div>
+    <div id="moreRow" hidden>
+      <div id="moreLoading" class="state" hidden>Loading more…</div>
+      <button class="btn btn-minor" id="btnMore">Load more</button>
+      <div id="moreError" class="state err" hidden></div>
+    </div>
+    <div id="gridSentinel" aria-hidden="true"></div>
   </main>
 </div>
 
@@ -557,9 +565,57 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     d.textContent = msg;
     grid.appendChild(d);
   }
+  // One card builder shared by first-page renders and paged
+  // appends, so both paths keep the same styling, thumbnails,
+  // duration badges, progress bars, channel links and play().
+  function buildCard(it) {
+    if (!it || !/^[A-Za-z0-9_-]{11}$/.test(it.id)) return null;
+    var card = document.createElement('div'); card.className = 'card';
+    var tw = document.createElement('div'); tw.className = 'thumbwrap';
+    var img = document.createElement('img'); img.alt = ''; thumb(it.id, img);
+    tw.appendChild(img);
+    var dur = fmtDur(it.duration);
+    if (dur) {
+      var badge = document.createElement('span'); badge.className = 'durbadge';
+      badge.textContent = dur; tw.appendChild(badge);
+    }
+    var ypct = ytProgressPct(it.id);
+    if (ypct >= 2 && ypct <= 95) {
+      var pb = document.createElement('div'); pb.className = 'progbar yt';
+      var fill = document.createElement('i'); fill.style.width = ypct + '%';
+      pb.appendChild(fill); tw.appendChild(pb);
+    }
+    var meta = document.createElement('div'); meta.className = 'cardmeta';
+    var av = document.createElement('div'); av.className = 'avatar';
+    av.style.background = avatarColor(it.channel);
+    av.textContent = (String(it.channel || '?').trim().charAt(0) || '?').toUpperCase();
+    var tx = document.createElement('div'); tx.className = 'cardtext';
+    var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = it.title || 'Untitled';
+    var s1 = document.createElement('div'); s1.className = 'cardsub'; s1.textContent = it.channel || '';
+    if (it.channelId) {
+      var goChannel = function (ev) { ev.stopPropagation(); openChannel(it.channelId, it.channel, false); };
+      s1.className += ' link'; s1.title = 'More from ' + (it.channel || 'this channel');
+      s1.onclick = goChannel;
+      av.className += ' link'; av.onclick = goChannel;
+    }
+    tx.appendChild(tt); tx.appendChild(s1);
+    var views = fmtViews(it.viewCount);
+    if (views) {
+      var s2 = document.createElement('div'); s2.className = 'cardsub'; s2.textContent = views;
+      tx.appendChild(s2);
+    }
+    meta.appendChild(av); meta.appendChild(tx);
+    card.appendChild(tw); card.appendChild(meta);
+    card.onclick = function () { play(it); };
+    return card;
+  }
+  // Video ids currently in the home grid, so appended pages never
+  // duplicate a card already on screen.
+  var gridIds = new Set();
   function renderResults(items, label, grid) {
     var home = !grid;
     grid = grid || $('grid'); grid.innerHTML = '';
+    if (home) gridIds = new Set();
     if (!items || !items.length) {
       if (home) setStatus(label + ': no results');
       renderState('No videos found. Try a different search.', false, grid);
@@ -567,46 +623,25 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }
     if (home) setStatus(label + ': ' + items.length + ' videos');
     items.forEach(function (it) {
-      if (!/^[A-Za-z0-9_-]{11}$/.test(it.id)) return;
-      var card = document.createElement('div'); card.className = 'card';
-      var tw = document.createElement('div'); tw.className = 'thumbwrap';
-      var img = document.createElement('img'); img.alt = ''; thumb(it.id, img);
-      tw.appendChild(img);
-      var dur = fmtDur(it.duration);
-      if (dur) {
-        var badge = document.createElement('span'); badge.className = 'durbadge';
-        badge.textContent = dur; tw.appendChild(badge);
-      }
-      var ypct = ytProgressPct(it.id);
-      if (ypct >= 2 && ypct <= 95) {
-        var pb = document.createElement('div'); pb.className = 'progbar yt';
-        var fill = document.createElement('i'); fill.style.width = ypct + '%';
-        pb.appendChild(fill); tw.appendChild(pb);
-      }
-      var meta = document.createElement('div'); meta.className = 'cardmeta';
-      var av = document.createElement('div'); av.className = 'avatar';
-      av.style.background = avatarColor(it.channel);
-      av.textContent = (String(it.channel || '?').trim().charAt(0) || '?').toUpperCase();
-      var tx = document.createElement('div'); tx.className = 'cardtext';
-      var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = it.title || 'Untitled';
-      var s1 = document.createElement('div'); s1.className = 'cardsub'; s1.textContent = it.channel || '';
-      if (it.channelId) {
-        var goChannel = function (ev) { ev.stopPropagation(); openChannel(it.channelId, it.channel, false); };
-        s1.className += ' link'; s1.title = 'More from ' + (it.channel || 'this channel');
-        s1.onclick = goChannel;
-        av.className += ' link'; av.onclick = goChannel;
-      }
-      tx.appendChild(tt); tx.appendChild(s1);
-      var views = fmtViews(it.viewCount);
-      if (views) {
-        var s2 = document.createElement('div'); s2.className = 'cardsub'; s2.textContent = views;
-        tx.appendChild(s2);
-      }
-      meta.appendChild(av); meta.appendChild(tx);
-      card.appendChild(tw); card.appendChild(meta);
-      card.onclick = function () { play(it); };
+      var card = buildCard(it);
+      if (!card) return;
       grid.appendChild(card);
+      if (home) gridIds.add(it.id);
     });
+  }
+  // Append a page to the home grid, skipping ids already shown.
+  function appendResults(items, grid) {
+    grid = grid || $('grid');
+    var added = 0;
+    (items || []).forEach(function (it) {
+      if (!it || gridIds.has(it.id)) return;
+      var card = buildCard(it);
+      if (!card) return;
+      grid.appendChild(card);
+      gridIds.add(it.id);
+      added++;
+    });
+    return added;
   }
 
   // Access gate: a ?key= in the URL (or a token saved earlier) is
@@ -649,12 +684,86 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     return url;
   }
 
-  function getJson(url, label) {
+  // ---- home feed: paged first page + append -----------------------
+  // homeKind says what the current list is and how to fetch its
+  // next page; homeCont is the next continuation token (null = no
+  // more pages). A first-page load bumps gridSeq, which supersedes
+  // any pagination still in flight; a page fetch that lands after a
+  // newer first page is dropped.
+  var homeKind = '';
+  var homeCont = null;
+  var homeQuery = '';
+  var homeChip = '';
+  var homeLoading = false;
+  function setMoreUI() {
+    var row = $('moreRow');
+    if (!homeCont) { row.hidden = true; $('moreError').hidden = true; return; }
+    row.hidden = false;
+    $('btnMore').style.display = homeLoading ? 'none' : '';
+    $('moreLoading').hidden = !homeLoading;
+    if (!homeLoading) $('moreError').hidden = true;
+  }
+  function moreError(msg) {
+    homeLoading = false;
+    setMoreUI();
+    var e = $('moreError');
+    e.hidden = false;
+    e.textContent = '';
+    e.appendChild(document.createTextNode(msg + ' '));
+    var b = document.createElement('button');
+    b.className = 'btn btn-minor'; b.textContent = 'Retry';
+    b.onclick = function () { loadMore(); };
+    e.appendChild(b);
+  }
+  function loadMore() {
+    if (!homeCont || homeLoading) return;
+    var url;
+    if (homeKind === 'home') url = '/api/v2/home?continuation=' + encodeURIComponent(homeCont);
+    else if (homeKind === 'search') url = '/api/v2/search?q=' + encodeURIComponent(homeQuery) + '&continuation=' + encodeURIComponent(homeCont);
+    else return; // trending / personal feeds are single batches
+    var seq = gridSeq;
+    homeLoading = true;
+    setMoreUI();
+    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (d) {
+      if (seq !== gridSeq) return; // superseded by a newer first page
+      homeLoading = false;
+      if (!d.ok) { moreError('Could not load more videos.'); return; }
+      homeCont = d.continuation || null;
+      appendResults(d.results || []);
+      setStatus((homeKind === 'search' ? 'Search' : 'Home') + ': ' + gridIds.size + ' videos');
+      setMoreUI();
+    }).catch(function () {
+      if (seq !== gridSeq) return;
+      moreError('Could not load more videos.');
+    });
+  }
+  // The sentinel fires loadMore when it scrolls into view; the
+  // Load more button is the fallback when it doesn't (or when the
+  // observer never fires on the car browser).
+  if ('IntersectionObserver' in window) {
+    var gridObserver = new IntersectionObserver(function (entries) {
+      if (entries[0] && entries[0].isIntersecting) loadMore();
+    }, { rootMargin: '400px' });
+    gridObserver.observe($('gridSentinel'));
+  }
+  $('btnMore').onclick = function () { loadMore(); };
+
+  // First page of a home list. kind is 'home' | 'search' |
+  // 'trending' | 'feed'; only home/search paginate. extra carries
+  // the search query, chip params, or a note to prepend to the
+  // status line (used when the home endpoint hands off to
+  // trending, so the reason stays visible).
+  function firstPage(url, label, kind, extra) {
     var seq = ++gridSeq;
+    homeKind = kind || '';
+    homeCont = null;
+    homeQuery = (extra && extra.query) || '';
+    homeChip = (extra && extra.chip) || '';
     setStatus(label + '...');
     renderSkeletons(8);
+    setMoreUI();
     fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (d) {
-      if (seq !== gridSeq) return; // a newer request superseded this one
+      if (seq !== gridSeq) return;
       if (!d.ok) {
         setStatus(label + ' failed');
         renderState(label + ' failed: ' + (d.error || 'error') +
@@ -662,48 +771,96 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           (d.attempts ? ' — ' + d.attempts.join('; ').slice(0, 200) : ''), true);
         return;
       }
+      if (d.source === 'fallback' && d.fallback === 'trending') {
+        loadTrending(d.detail);
+        return;
+      }
+      homeCont = d.continuation || null;
       renderResults(d.results, label + (d.source ? ' (' + d.source + ')' : ''));
+      var status = label + (d.source ? ' (' + d.source + ')' : '') + ': ' + (d.results || []).length + ' videos';
+      if (d.detail) status += ' — ' + d.detail;
+      if (extra && extra.note) status = extra.note + ' ' + status;
+      if ((d.results || []).length || d.detail) setStatus(status);
+      if (kind === 'home' && d.chips) buildChipBar(d.chips);
+      setMoreUI();
     }).catch(function (e) {
       if (seq !== gridSeq) return;
       setStatus(label + ' failed');
       renderState(label + ' failed: ' + e.message, true);
     });
   }
-  function loadTrending() { getJson('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending'); }
+  // Single-batch lists (trending, personal feeds): same first-page
+  // shape, no pagination.
+  function getJson(url, label) {
+    firstPage(url, label, url.indexOf('/api/trending') === 0 ? 'trending' : 'feed');
+  }
+  function loadTrending(note) {
+    firstPage('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending', 'trending', note ? { note: note } : null);
+  }
+  function loadHome(chipParams) {
+    var url = '/api/v2/home' + (chipParams ? '?chip=' + encodeURIComponent(chipParams) : '');
+    firstPage(url, 'Home', 'home', { chip: chipParams || '' });
+  }
   function doSearch(qstr, label) {
     var q = String(qstr || '').trim();
-    if (!q) { loadTrending(); return; }
-    getJson('/api/search?q=' + encodeURIComponent(q), label || 'Search');
+    if (!q) { loadHome(''); return; }
+    firstPage('/api/v2/search?q=' + encodeURIComponent(q), label || 'Search', 'search', { query: q });
   }
   function setActiveChip(name) {
     activeChip = name;
     var btns = $('chips').querySelectorAll('.chip');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].className = 'chip' + (btns[i].textContent === name ? ' active' : '');
+      btns[i].className = 'chip' + (btns[i].textContent === name ? ' active' : '') +
+        (btns[i].classList.contains('personal') ? ' personal' : '');
     }
   }
-  (function buildChips() {
+  function chipButton(label, onTap, isActive) {
+    var b = document.createElement('button');
+    b.className = 'chip' + (isActive ? ' active' : '');
+    b.textContent = label;
+    b.onclick = function () { setActiveChip(label); onTap(); };
+    return b;
+  }
+  // Chip bar: 'All' first, then YouTube's chips in order, then
+  // 'Trending' last. With no server chips (signed-out home falls
+  // back to trending, or the feed served none), the fixed keyword
+  // list stands in and its taps keep doing keyword search as
+  // before. Personal chips (class 'personal', added separately
+  // below) survive a rebuild and stay at the end.
+  function buildChipBar(serverChips) {
     var wrap = $('chips');
-    CHIPS.forEach(function (name) {
-      var b = document.createElement('button');
-      b.className = 'chip' + (name === 'All' ? ' active' : '');
-      b.textContent = name;
-      b.onclick = function () {
-        setActiveChip(name);
-        if (name === 'All') loadTrending(); else doSearch(name, name);
-      };
-      wrap.appendChild(b);
-    });
-  })();
+    var personal = [];
+    for (var i = wrap.childNodes.length - 1; i >= 0; i--) {
+      var n = wrap.childNodes[i];
+      if (n.classList && n.classList.contains('personal')) personal.push(n);
+      else wrap.removeChild(n);
+    }
+    personal.reverse();
+    var anchor = personal.length ? personal[0] : null;
+    var add = function (b) { wrap.insertBefore(b, anchor); };
+    add(chipButton('All', function () { loadHome(''); }, activeChip === 'All'));
+    if (serverChips && serverChips.length) {
+      serverChips.forEach(function (c) {
+        add(chipButton(c.label, function () { loadHome(c.params); }, activeChip === c.label));
+      });
+    } else {
+      CHIPS.slice(1).forEach(function (name) {
+        add(chipButton(name, function () { doSearch(name, name); }, activeChip === name));
+      });
+    }
+    add(chipButton('Trending', function () { loadTrending(); }, activeChip === 'Trending'));
+  }
+  buildChipBar(null);
 
   // Personalized chips — Subscriptions, Watch Later, Liked, History —
   // exist only when the server holds the owner's YouTube cookies
   // (/api/session reports presence, never contents). They read
-  // through the same grid as search and trending.
+  // through the same grid as search and trending. (There is no
+  // 'For You' chip anymore: the home feed IS the default landing.)
   fetch(withKey('/api/session')).then(function (r) { return r.json(); }).then(function (d) {
     if (!d || !d.ok || !d.cookies) return;
     var wrap = $('chips');
-    [['For You', 'foryou'], ['Subscriptions', 'subscriptions'], ['Watch Later', 'watchlater'],
+    [['Subscriptions', 'subscriptions'], ['Watch Later', 'watchlater'],
      ['Liked', 'liked'], ['History', 'history']].forEach(function (pair) {
       var b = document.createElement('button');
       b.className = 'chip personal';
@@ -2417,11 +2574,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
   $('btnSearch').onclick = doUnifiedSearch;
   $('q').onkeydown = function (e) { if (e.key === 'Enter') doUnifiedSearch(); };
-  $('region').onchange = function () { setActiveChip('All'); loadTrending(); };
+  $('region').onchange = function () { setActiveChip('Trending'); loadTrending(); };
 
   updateSearchUI();
-  if (/QtCarBrowser|Tesla/i.test(navigator.userAgent)) setStatus('Tesla detected — loading trending...');
-  loadTrending();
+  if (/QtCarBrowser|Tesla/i.test(navigator.userAgent)) setStatus('Tesla detected — loading home...');
+  loadHome('');
 })();
 </script>
 </body>

@@ -97,7 +97,12 @@ async function fetchJson(urlStr, opts = {}) {
 //   ytDlp: server.js's wrapper — (args, timeoutMs, maxBuffer) =>
 //          Promise<stdout>, rejecting with .type/.stderr on failure.
 // ---------------------------------------------------------------------
-function registerV2(app, { ytDlp, ffmpegLimit }) {
+function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
+  // fetchFeed: server.js's personalized-feed fetcher (kind) =>
+  // Promise<results>; the /api/v2/home fallback reuses it instead
+  // of duplicating the yt-dlp feed call. Optional — without it the
+  // home endpoint skips the For You step and goes straight to the
+  // trending fallback indicator.
   // server.js parses JSON per-route; the v2 POST endpoints need it too.
   app.use('/api/v2', express.json({ limit: '64kb' }));
   // ffmpeg slots are shared with server.js (max 2 concurrent remux /
@@ -1091,6 +1096,317 @@ function registerV2(app, { ytDlp, ffmpegLimit }) {
     } catch (e) {
       console.error('[v2] live-chat v=' + id + ' failed: ' + e.message);
       return res.status(502).json({ ok: false, error: 'chat-unavailable', detail: 'Live chat could not be loaded.' });
+    }
+  });
+
+  // ---- YouTube home + search over InnerTube (youtubei) -------------
+  // YouTube's internal web API, same transport as the live-chat
+  // relay above (openUpstream / fetchTextUpstream, WEB client
+  // 2.20240111.09.00, api key scraped from youtube.com HTML).
+  // Signed-out, the home browse (FEwhat_to_watch) answers 200 with
+  // an empty feed by design — a single feedNudgeRenderer "Try
+  // searching to get started" and no videos, no chips, no
+  // continuation — so home REQUIRES a signed-in request: the
+  // Cookie header built from the same cookies.txt yt-dlp uses for
+  // /api/feed. Cookie use stays in this one lane: recommendations
+  // and search only, never video loading (Ian's 2026-11-13 split).
+  // FEtrending is dead (400 INVALID_ARGUMENT) — trending stays on
+  // the existing /api/trending (yt-dlp + Piped/Invidious) and is
+  // the last fallback here, not dead code.
+  const ytLimiter = createLimiter(4, 10000);
+  let ytKeys = null; // {apiKey, visitorData} scraped once, refreshed on failure
+  let ytKeysPromise = null;
+  async function youtubeiKeys() {
+    if (ytKeys) return ytKeys;
+    if (!ytKeysPromise) {
+      ytKeysPromise = (async () => {
+        try {
+          const { status, text: html } = await fetchTextUpstream('https://www.youtube.com/');
+          if (status < 200 || status >= 300) throw new Error('youtube.com HTML HTTP ' + status);
+          const apiKey = (/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/.exec(html) || [])[1] || LIVE_CHAT_KEY;
+          const visitorData = (/"visitorData"\s*:\s*"([^"]+)"/.exec(html) || [])[1] || null;
+          ytKeys = { apiKey, visitorData };
+          return ytKeys;
+        } catch (e) {
+          // The scraped key is byte-identical to LIVE_CHAT_KEY in
+          // practice, so this fallback is the same transport.
+          console.error('[v2] youtubei key scrape failed, using fallback key: ' + e.message);
+          ytKeys = { apiKey: LIVE_CHAT_KEY, visitorData: null };
+          return ytKeys;
+        }
+      })();
+    }
+    return ytKeysPromise;
+  }
+  // Build a Cookie header from the same cookies.txt yt-dlp reads
+  // (YT_DLP_COOKIES). Netscape format: domain, flag, path, secure,
+  // expiry, name, value, tab-separated; lines starting with '#' are
+  // comments except '#HttpOnly_' which prefixes a cookie line.
+  // Cookie NAMES and values are never logged.
+  const YT_COOKIES_FILE = process.env.YT_DLP_COOKIES || '';
+  function youtubeCookieHeader() {
+    if (!YT_COOKIES_FILE) return '';
+    let text;
+    try { text = fs.readFileSync(YT_COOKIES_FILE, 'utf8'); } catch (e) { return ''; }
+    const pairs = [];
+    for (let line of text.split('\n')) {
+      line = line.trim();
+      if (!line) continue;
+      if (line.startsWith('#HttpOnly_')) line = line.slice('#HttpOnly_'.length);
+      else if (line.startsWith('#')) continue;
+      const f = line.split('\t');
+      if (f.length < 7) continue;
+      const domain = f[0].replace(/^\./, '');
+      if (domain !== 'youtube.com' && !domain.endsWith('.youtube.com')) continue;
+      const name = f[5].replace(/^#HttpOnly_/, '').trim();
+      const value = f[6].trim();
+      if (!name || !value) continue;
+      pairs.push(name + '=' + value);
+    }
+    return pairs.join('; ');
+  }
+  // POST one youtubei call. Returns {doc, signedIn} — signedIn is
+  // simply "a Cookie header was sent", not proof YouTube accepted
+  // the session (stale cookies answer like signed-out: empty feed).
+  async function youtubeiPost(endpoint, bodyObj) {
+    const key = await youtubeiKeys();
+    const body = JSON.stringify({
+      context: { client: { clientName: 'WEB', clientVersion: '2.20240111.09.00', ...(key.visitorData ? { visitorData: key.visitorData } : {}) } },
+      ...bodyObj,
+    });
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) };
+    const cookie = youtubeCookieHeader();
+    if (cookie) headers.Cookie = cookie;
+    let status, text;
+    try {
+      ({ status, text } = await ytLimiter.run(() => fetchTextUpstream(
+        'https://www.youtube.com/youtubei/v1/' + endpoint + '?key=' + key.apiKey,
+        { method: 'POST', headers, body, timeoutMs: 20000 })));
+    } catch (e) {
+      ytKeys = null; ytKeysPromise = null; // re-scrape next time
+      throw e;
+    }
+    if (status < 200 || status >= 300) {
+      ytKeys = null; ytKeysPromise = null;
+      const e = new Error('youtubei HTTP ' + status);
+      e.status = status; e.body = text.slice(0, 200);
+      throw e;
+    }
+    return { doc: JSON.parse(text), signedIn: !!cookie };
+  }
+  function ytRunsText(runs) {
+    return (runs || []).map((r) => (typeof r.text === 'string' ? r.text : '')).join('');
+  }
+  function ytText(t) {
+    if (!t) return '';
+    if (typeof t.simpleText === 'string') return t.simpleText;
+    return ytRunsText(t.runs);
+  }
+  function ytParseDuration(s) {
+    if (!s) return null;
+    const m = /^(\d+):(\d{2})(?::(\d{2}))?$/.exec(String(s).trim());
+    if (!m) return null;
+    return m[3] !== undefined
+      ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3])
+      : (+m[1]) * 60 + (+m[2]);
+  }
+  function ytParseViews(s) {
+    if (!s) return null;
+    const m = /^([\d.]+)\s*([KM])?\s*views?$/i.exec(String(s).replace(/,/g, '').trim());
+    if (!m) return null;
+    let n = parseFloat(m[1]);
+    if (/^[Kk]$/.test(m[2] || '')) n *= 1e3;
+    if (/^[Mm]$/.test(m[2] || '')) n *= 1e6;
+    return Math.round(n);
+  }
+  // videoRenderer -> the client's grid item shape (same as
+  // server.js mapFlatEntry): {id, title, channel, channelId,
+  // duration (seconds|null), viewCount (number|null)}.
+  function ytMapVideoRenderer(vr) {
+    const id = vr.videoId;
+    if (!id || !VIDEO_ID_RE.test(id)) return null;
+    const owner = ((vr.ownerText && vr.ownerText.runs) || [])[0] || null;
+    const channelId = (owner && owner.navigationEndpoint && owner.navigationEndpoint.browseEndpoint &&
+      owner.navigationEndpoint.browseEndpoint.browseId) || '';
+    return {
+      id,
+      title: ytText(vr.title) || 'Untitled',
+      channel: ytText(vr.ownerText) || '',
+      channelId,
+      duration: ytParseDuration(vr.lengthText && vr.lengthText.simpleText),
+      viewCount: ytParseViews(vr.viewCountText && vr.viewCountText.simpleText),
+    };
+  }
+  // One recursive walk handles BOTH response shapes: the initial
+  // page (contents.twoColumnBrowseResultsRenderer / richGridRenderer
+  // / sectionListRenderer) and continuations
+  // (onResponseReceivedCommands[].appendContinuationItemsAction
+  // .continuationItems[]). videoRenderer nodes are collected
+  // wherever they sit (direct, or wrapped in richItemRenderer /
+  // itemSectionRenderer); everything else — ads, shelves,
+  // channelRenderer, lockupViewModel and other *ViewModel items —
+  // is skipped without crashing. Chips come from any
+  // feedFilterChipBarRenderer in the doc. The continuation token is
+  // the LAST continuationItemRenderer seen: the page-level one
+  // trails any shelf-level ones.
+  function ytParseBrowseDoc(doc) {
+    const items = [];
+    const seen = new Set();
+    let continuation = null;
+    const chips = [];
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { for (const x of node) walk(x); return; }
+      if (node.videoRenderer) {
+        const it = ytMapVideoRenderer(node.videoRenderer);
+        if (it && !seen.has(it.id)) { seen.add(it.id); items.push(it); }
+      }
+      if (node.continuationItemRenderer) {
+        const ep = node.continuationItemRenderer.continuationEndpoint;
+        const tok = ep && ep.continuationCommand && ep.continuationCommand.token;
+        if (tok) continuation = tok;
+      }
+      if (node.feedFilterChipBarRenderer && Array.isArray(node.feedFilterChipBarRenderer.contents)) {
+        for (const c of node.feedFilterChipBarRenderer.contents) {
+          const chip = c.feedFilterChipBarRenderer || c;
+          const label = ytText(chip.text);
+          const params = chip.navigationEndpoint && chip.navigationEndpoint.browseEndpoint &&
+            chip.navigationEndpoint.browseEndpoint.params;
+          if (label && params && !chips.some((x) => x.params === params)) chips.push({ label, params });
+        }
+      }
+      for (const k of Object.keys(node)) {
+        if (k === 'videoRenderer' || k === 'continuationItemRenderer' || k === 'feedFilterChipBarRenderer') continue;
+        walk(node[k]);
+      }
+    };
+    walk(doc);
+    return { items, chips, continuation };
+  }
+  // yt-dlp flat-playlist entry -> grid item shape. Duplicates
+  // server.js mapFlatEntry (v2.js cannot require server.js — it
+  // requires v2.js); kept in sync by hand, same fields.
+  function mapYtDlpFlatEntry(e) {
+    if (!e || typeof e !== 'object') return null;
+    const id = e.id || (e.url && String(e.url).match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1]);
+    if (!id || !VIDEO_ID_RE.test(id)) return null;
+    return {
+      id,
+      title: String(e.title || 'Untitled'),
+      channel: String(e.channel || e.uploader || e.channel_name || ''),
+      channelId: String(e.channel_id || e.uploader_id || ''),
+      duration: (typeof e.duration === 'number' && isFinite(e.duration)) ? Math.round(e.duration) : null,
+      viewCount: (typeof e.view_count === 'number') ? e.view_count
+        : (typeof e.views === 'number' ? e.views : null),
+    };
+  }
+
+  // GET /api/v2/home?continuation=<token>&chip=<params>
+  // First page: signed-in home browse (FEwhat_to_watch). A chip
+  // param re-browses the same feed with that chip's params.
+  // Fallback chain, first page only: youtubei home -> For You
+  // (shared fetchFeed, same yt-dlp logic as /api/feed?kind=foryou)
+  // -> trending (the client loads /api/trending; the response says
+  // so via source:'fallback', fallback:'trending'). Never an empty
+  // success without a reason: every path carries a detail string.
+  app.get('/api/v2/home', async (req, res) => {
+    const continuation = String(req.query.continuation || '');
+    const chip = String(req.query.chip || '');
+    const t0 = Date.now();
+    try {
+      if (continuation) {
+        const { doc, signedIn } = await youtubeiPost('browse', { continuation });
+        const parsed = ytParseBrowseDoc(doc);
+        console.log('[v2] home continuation items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
+        return res.json({
+          ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
+          source: 'youtubei', signedIn,
+          detail: parsed.items.length ? undefined : 'No more videos in this feed.',
+        });
+      }
+      const body = { browseId: 'FEwhat_to_watch' };
+      if (chip) body.params = chip;
+      const { doc, signedIn } = await youtubeiPost('browse', body);
+      const parsed = ytParseBrowseDoc(doc);
+      console.log('[v2] home chip=' + (chip ? 'y' : 'n') + ' items=' + parsed.items.length +
+        ' chips=' + parsed.chips.length + ' signedIn=' + signedIn + ' in ' + (Date.now() - t0) + 'ms');
+      if (parsed.items.length) {
+        return res.json({
+          ok: true, results: parsed.items, chips: chip ? [] : parsed.chips,
+          continuation: parsed.continuation || null, source: 'youtubei', signedIn,
+        });
+      }
+      if (chip) {
+        // A chip only exists because the signed-in feed served one;
+        // an empty chip page is a real empty result, not a fallback.
+        return res.json({
+          ok: true, results: [], chips: [], continuation: null, source: 'youtubei', signedIn,
+          detail: 'YouTube returned no videos for this topic right now.',
+        });
+      }
+      if (fetchFeed) {
+        try {
+          const results = await fetchFeed('foryou');
+          if (results && results.length) {
+            console.log('[v2] home youtubei empty -> foryou items=' + results.length);
+            return res.json({
+              ok: true, results, chips: [], continuation: null, source: 'foryou', signedIn,
+              detail: 'Your signed-in home feed came back empty, so this is your For You recommendations instead.',
+            });
+          }
+        } catch (e) {
+          console.log('[v2] home foryou fallback failed: ' + (e.error || e.message));
+        }
+      }
+      return res.json({
+        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending', signedIn,
+        detail: signedIn
+          ? 'Your signed-in home feed came back empty and For You had nothing either — showing Trending instead.'
+          : 'YouTube only serves a home feed to a signed-in session, and this server has no YouTube cookies — showing Trending instead.',
+      });
+    } catch (e) {
+      console.error('[v2] home failed: ' + e.message);
+      return res.json({
+        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending', signedIn: false,
+        detail: 'The YouTube home feed could not be loaded (' + e.message.slice(0, 80) + ') — showing Trending instead.',
+      });
+    }
+  });
+
+  // GET /api/v2/search?q=<query>&continuation=<token>
+  // youtubei search with pagination. On failure, falls back to the
+  // existing yt-dlp search (single batch, continuation null) and
+  // says so; a failed continuation has no yt-dlp equivalent, so it
+  // just ends the list honestly.
+  app.get('/api/v2/search', async (req, res) => {
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    const continuation = String(req.query.continuation || '');
+    const t0 = Date.now();
+    if (!q && !continuation) return res.status(400).json({ ok: false, error: 'Missing q' });
+    try {
+      const { doc } = continuation
+        ? await youtubeiPost('search', { continuation })
+        : await youtubeiPost('search', { query: q });
+      const parsed = ytParseBrowseDoc(doc);
+      console.log('[v2] search q=' + (q || '(continuation)') + ' items=' + parsed.items.length +
+        ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
+      return res.json({ ok: true, results: parsed.items, continuation: parsed.continuation || null, source: 'youtubei' });
+    } catch (e) {
+      console.error('[v2] search youtubei failed: ' + e.message);
+      if (continuation) {
+        return res.json({ ok: true, results: [], continuation: null, source: 'youtubei',
+          detail: 'Could not load the next page of results.' });
+      }
+      try {
+        const out = await ytDlp(['--flat-playlist', '--no-warnings', '-J', 'ytsearch20:' + q], 45000);
+        const data = JSON.parse(out);
+        const results = (data.entries || []).map(mapYtDlpFlatEntry).filter(Boolean);
+        console.log('[v2] search fallback yt-dlp items=' + results.length);
+        return res.json({ ok: true, results, continuation: null, source: 'yt-dlp',
+          detail: 'YouTube search was unavailable — results from yt-dlp (single batch, no more pages).' });
+      } catch (e2) {
+        return res.status(502).json({ ok: false, error: e2.type || 'search-failed', detail: e2.stderr || '' });
+      }
     }
   });
 

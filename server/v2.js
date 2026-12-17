@@ -1237,18 +1237,104 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       viewCount: ytParseViews(vr.viewCountText && vr.viewCountText.simpleText),
     };
   }
+  // Count text with an optional magnitude suffix, e.g. "2.4M",
+  // "2.4 million views", "1,234 views". The lockup views part
+  // carries a bare "2.4M" as its text and "2.4 million views" as
+  // its accessibility label, so neither alone matches the
+  // videoRenderer view parser.
+  function ytParseCountText(s) {
+    if (!s) return null;
+    const t = String(s).replace(/,/g, '').trim();
+    const m = /^([\d.]+)\s*(thousand|million|billion|k|m|b)?\s*(views?)?$/i.exec(t);
+    if (!m) return null;
+    let n = parseFloat(m[1]);
+    const u = (m[2] || '').toLowerCase();
+    if (u === 'k' || u === 'thousand') n *= 1e3;
+    else if (u === 'm' || u === 'million') n *= 1e6;
+    else if (u === 'b' || u === 'billion') n *= 1e9;
+    return Math.round(n);
+  }
+  // lockupViewModel -> the client's grid item shape. This is the
+  // item shape the signed-in home feed is served in (verified
+  // against 179 real items captured from a channel /videos tab,
+  // Dec 2026): richItemRenderer.content.lockupViewModel inside a
+  // richGridRenderer. Ads carry metadata.feedAdMetadataViewModel
+  // instead of lockupMetadataViewModel and are skipped; playlists
+  // and other content types are skipped via contentType.
+  function ytMapLockupViewModel(lvm) {
+    if (!lvm || typeof lvm !== 'object') return null;
+    if (lvm.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO') return null;
+    const md = lvm.metadata && lvm.metadata.lockupMetadataViewModel;
+    if (!md) return null;
+    const id = lvm.contentId;
+    if (!id || !VIDEO_ID_RE.test(id)) return null;
+    const title = (md.title && typeof md.title.content === 'string' && md.title.content) ||
+      ytText(md.title) || 'Untitled';
+    // Duration is a thumbnail overlay badge, not a field.
+    let duration = null;
+    let live = false;
+    const overlays = ((lvm.contentImage && lvm.contentImage.thumbnailViewModel) || {}).overlays || [];
+    for (const o of overlays) {
+      if (live || duration != null) break;
+      const badges = ((o.thumbnailBottomOverlayViewModel || {}).badges || [])
+        .concat((o.thumbnailOverlayBadgeViewModel || {}).thumbnailBadges || []);
+      for (const b of badges) {
+        const tb = b.thumbnailBadgeViewModel || b;
+        const text = tb && tb.text;
+        if (!text) continue;
+        if (tb.badgeStyle === 'THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE') { live = true; break; }
+        const d = ytParseDuration(text);
+        if (d != null) { duration = d; break; }
+      }
+    }
+    if (live) duration = null;
+    // Metadata parts, in order: [channel?, collaborator?, views,
+    // time]. The channel part is absent on rows that are just
+    // [views, time] (channel implicit, e.g. a channel's own tab),
+    // and its commandRuns (channel id) are usually absent too.
+    const parts = [];
+    const rows = ((md.metadata && md.metadata.contentMetadataViewModel) || {}).metadataRows || [];
+    for (const row of rows) for (const p of (row.metadataParts || [])) parts.push(p);
+    let viewsIdx = -1;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i] || {};
+      const text = (p.text && p.text.content) || '';
+      const acc = p.accessibilityLabel || '';
+      const icon = (p.leadingIcon && p.leadingIcon.name) || '';
+      if (/views$/i.test(acc) || icon === 'PLAY_ARROW_OUTLINED' || /views?$/i.test(text)) { viewsIdx = i; break; }
+    }
+    let viewCount = null;
+    if (viewsIdx >= 0) {
+      const p = parts[viewsIdx];
+      viewCount = ytParseCountText(p.text && p.text.content) || ytParseCountText(p.accessibilityLabel);
+    }
+    let channel = '';
+    let channelId = '';
+    if (parts.length && viewsIdx !== 0) {
+      const p = parts[0] || {};
+      channel = (p.text && p.text.content) || '';
+      const cmd = p.text && p.text.commandRuns && p.text.commandRuns[0];
+      const bid = cmd && cmd.onTap && cmd.onTap.innertubeCommand &&
+        cmd.onTap.innertubeCommand.browseEndpoint && cmd.onTap.innertubeCommand.browseEndpoint.browseId;
+      if (typeof bid === 'string' && /^UC[\w-]{22}$/.test(bid)) channelId = bid;
+    }
+    return { id, title, channel, channelId, duration, viewCount };
+  }
   // One recursive walk handles BOTH response shapes: the initial
   // page (contents.twoColumnBrowseResultsRenderer / richGridRenderer
   // / sectionListRenderer) and continuations
   // (onResponseReceivedCommands[].appendContinuationItemsAction
   // .continuationItems[]). videoRenderer nodes are collected
   // wherever they sit (direct, or wrapped in richItemRenderer /
-  // itemSectionRenderer); everything else — ads, shelves,
-  // channelRenderer, lockupViewModel and other *ViewModel items —
-  // is skipped without crashing. Chips come from any
-  // feedFilterChipBarRenderer in the doc. The continuation token is
-  // the LAST continuationItemRenderer seen: the page-level one
-  // trails any shelf-level ones.
+  // itemSectionRenderer); lockupViewModel nodes (the shape the
+  // signed-in home feed is served in) are collected the same way.
+  // Everything else — ads, shelves, channelRenderer, playlist
+  // lockups and other *ViewModel items — is skipped without
+  // crashing. Chips come from any feedFilterChipBarRenderer
+  // (legacy params) or chipBarViewModel (modern continuation
+  // token) in the doc. The continuation token is the LAST
+  // continuationItemRenderer seen: the page-level one trails any
+  // shelf-level ones.
   function ytParseBrowseDoc(doc) {
     const items = [];
     const seen = new Set();
@@ -1259,6 +1345,10 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       if (Array.isArray(node)) { for (const x of node) walk(x); return; }
       if (node.videoRenderer) {
         const it = ytMapVideoRenderer(node.videoRenderer);
+        if (it && !seen.has(it.id)) { seen.add(it.id); items.push(it); }
+      }
+      if (node.lockupViewModel) {
+        const it = ytMapLockupViewModel(node.lockupViewModel);
         if (it && !seen.has(it.id)) { seen.add(it.id); items.push(it); }
       }
       if (node.continuationItemRenderer) {
@@ -1275,13 +1365,57 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
           if (label && params && !chips.some((x) => x.params === params)) chips.push({ label, params });
         }
       }
+      if (node.chipBarViewModel && Array.isArray(node.chipBarViewModel.chips)) {
+        for (const c of node.chipBarViewModel.chips) {
+          const cv = c.chipViewModel || c;
+          const label = (typeof cv.text === 'string' && cv.text) || ytText(cv.text);
+          const tap = cv.tapCommand || cv.onTap || null;
+          const cmd = tap && (tap.innertubeCommand || tap);
+          const tok = cmd && ((cmd.continuationCommand && cmd.continuationCommand.token) ||
+            (cmd.navigationEndpoint && cmd.navigationEndpoint.continuationCommand &&
+              cmd.navigationEndpoint.continuationCommand.token));
+          if (label && tok && !chips.some((x) => x.token === tok)) chips.push({ label, token: tok });
+        }
+      }
       for (const k of Object.keys(node)) {
-        if (k === 'videoRenderer' || k === 'continuationItemRenderer' || k === 'feedFilterChipBarRenderer') continue;
+        if (k === 'videoRenderer' || k === 'lockupViewModel' || k === 'continuationItemRenderer' ||
+          k === 'feedFilterChipBarRenderer' || k === 'chipBarViewModel') continue;
         walk(node[k]);
       }
     };
     walk(doc);
     return { items, chips, continuation };
+  }
+  // Structure-only description of a browse doc, for diagnosing
+  // empty parses: renderer/view-model type names with counts, plus
+  // booleans for continuation, chip bar, and the signed-out nudge.
+  // Logs NO content — no titles, ids, cookies, tokens, or text —
+  // only schema names and counts, so it is safe to run on Tower.
+  function ytDescribeBrowseDoc(doc) {
+    const counts = new Map();
+    let continuation = false;
+    let chips = false;
+    let nudge = false;
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { for (const x of node) walk(x); return; }
+      for (const k of Object.keys(node)) {
+        const v = node[k];
+        if (v && typeof v === 'object' && (/Renderer$/.test(k) || /ViewModel$/.test(k))) {
+          counts.set(k, (counts.get(k) || 0) + 1);
+          if (k === 'continuationItemRenderer') continuation = true;
+          if (k === 'feedFilterChipBarRenderer') chips = true;
+          if (k === 'feedNudgeRenderer') nudge = true;
+        }
+        walk(v);
+      }
+    };
+    walk(doc);
+    const topKeys = (doc && typeof doc === 'object' && !Array.isArray(doc)) ? Object.keys(doc) : [];
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12)
+      .map(([k, n]) => k + ':' + n).join(',');
+    return 'renderers={' + top + '} topKeys=[' + topKeys.join(',') + '] cont=' + (continuation ? 'y' : 'n') +
+      ' chips=' + (chips ? 'y' : 'n') + ' nudge=' + (nudge ? 'y' : 'n');
   }
   // yt-dlp flat-playlist entry -> grid item shape. Duplicates
   // server.js mapFlatEntry (v2.js cannot require server.js — it
@@ -1312,11 +1446,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   app.get('/api/v2/home', async (req, res) => {
     const continuation = String(req.query.continuation || '');
     const chip = String(req.query.chip || '');
+    const chipToken = String(req.query.chipToken || '');
     const t0 = Date.now();
     try {
       if (continuation) {
         const { doc, signedIn } = await youtubeiPost('browse', { continuation });
         const parsed = ytParseBrowseDoc(doc);
+        console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
         console.log('[v2] home continuation items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
         return res.json({
           ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
@@ -1324,10 +1460,26 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
           detail: parsed.items.length ? undefined : 'No more videos in this feed.',
         });
       }
+      if (chipToken) {
+        // A modern chip (chipBarViewModel) carries a browse
+        // continuation token, not params: tapping it is a
+        // continuation POST, and the page it returns paginates
+        // through the same ?continuation= path as any other page.
+        const { doc, signedIn } = await youtubeiPost('browse', { continuation: chipToken });
+        const parsed = ytParseBrowseDoc(doc);
+        console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
+        console.log('[v2] home chipToken items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
+        return res.json({
+          ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
+          source: 'youtubei', signedIn,
+          detail: parsed.items.length ? undefined : 'YouTube returned no videos for this topic right now.',
+        });
+      }
       const body = { browseId: 'FEwhat_to_watch' };
       if (chip) body.params = chip;
       const { doc, signedIn } = await youtubeiPost('browse', body);
       const parsed = ytParseBrowseDoc(doc);
+      console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
       console.log('[v2] home chip=' + (chip ? 'y' : 'n') + ' items=' + parsed.items.length +
         ' chips=' + parsed.chips.length + ' signedIn=' + signedIn + ' in ' + (Date.now() - t0) + 'ms');
       if (parsed.items.length) {

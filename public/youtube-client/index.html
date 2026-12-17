@@ -797,8 +797,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function loadTrending(note) {
     firstPage('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending', 'trending', note ? { note: note } : null);
   }
-  function loadHome(chipParams) {
-    var url = '/api/v2/home' + (chipParams ? '?chip=' + encodeURIComponent(chipParams) : '');
+  function loadHome(chipParams, chipToken) {
+    var url = chipToken ? '/api/v2/home?chipToken=' + encodeURIComponent(chipToken)
+      : (chipParams ? '/api/v2/home?chip=' + encodeURIComponent(chipParams) : '/api/v2/home');
     firstPage(url, 'Home', 'home', { chip: chipParams || '' });
   }
   function doSearch(qstr, label) {
@@ -841,7 +842,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     add(chipButton('All', function () { loadHome(''); }, activeChip === 'All'));
     if (serverChips && serverChips.length) {
       serverChips.forEach(function (c) {
-        add(chipButton(c.label, function () { loadHome(c.params); }, activeChip === c.label));
+        add(chipButton(c.label, function () { loadHome(c.params, c.token); }, activeChip === c.label));
       });
     } else {
       CHIPS.slice(1).forEach(function (name) {

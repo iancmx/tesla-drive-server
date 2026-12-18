@@ -163,6 +163,13 @@ button.cardsub.link:hover{color:#fff;text-decoration:underline}
 .canvaswrap{background:#000;border-radius:12px;overflow:hidden;position:relative}
 .canvaswrap:fullscreen{border-radius:0;display:flex;align-items:center;justify-content:center}
 .canvaswrap:fullscreen #nc{width:100%;height:100%;object-fit:contain}
+/* Exit control lives inside the wrapper so it is reachable in
+   fullscreen (the transport row is outside the fullscreen
+   element); shown only while fullscreen. */
+#fsExitBtn{display:none;position:absolute;top:16px;right:16px;z-index:6;align-items:center;gap:8px;background:rgba(0,0,0,.65);color:#fff;border-radius:999px;padding:12px 20px;font-size:15px;font-weight:600;min-height:56px}
+#fsExitBtn svg{width:20px;height:20px;fill:currentColor;flex:none}
+.canvaswrap:fullscreen #fsExitBtn{display:inline-flex}
+.canvaswrap:-webkit-full-screen #fsExitBtn{display:inline-flex}
 #nc{width:100%;display:block;background:#000;cursor:pointer}
 #buffering{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:600;letter-spacing:.02em;z-index:3}
 #buffering[hidden]{display:none}
@@ -574,7 +581,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
 <div id="watchView">
   <main>
     <button class="backbtn" id="btnBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg> Back</button>
-    <div class="canvaswrap" id="canvasWrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div><div id="tapGlyph" hidden></div><div id="scrubReadout" hidden></div><button id="soundBtn" hidden>Tap for sound</button><div id="playError" hidden role="alert"><div id="playErrorMsg"></div><div class="errbtns"><button id="btnPlayRetry">Retry</button><button id="btnPlayBack">Back</button></div></div></div>
+    <div class="canvaswrap" id="canvasWrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div><div id="tapGlyph" hidden></div><div id="scrubReadout" hidden></div><button id="soundBtn" hidden>Tap for sound</button><button id="fsExitBtn" aria-label="Exit fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4v6H4v2h8V4h-2zM20 10h-6V4h-2v8h8v-2zM4 14h6v6h2v-8H4v2zM14 20v-6h6v-2h-8v8h2z"/></svg>Exit fullscreen</button><div id="playError" hidden role="alert"><div id="playErrorMsg"></div><div class="errbtns"><button id="btnPlayRetry">Retry</button><button id="btnPlayBack">Back</button></div></div></div>
     <div class="seekrow">
       <span class="time" id="timeNow">0:00</span>
       <input type="range" class="bigslider" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Seek">
@@ -3997,6 +4004,14 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     } catch (e) {
       showWatchNotice("Fullscreen isn't available in this browser.");
     }
+  };
+  // In-fullscreen exit: the transport Fullscreen button is
+  // outside the fullscreen element and unreachable once in.
+  $('fsExitBtn').onclick = function () {
+    try {
+      var exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) { var r = exit.call(document); if (r && r.catch) r.catch(function () {}); }
+    } catch (e) {}
   };
   document.addEventListener('fullscreenchange', syncFullscreenBtn);
   document.addEventListener('webkitfullscreenchange', syncFullscreenBtn);

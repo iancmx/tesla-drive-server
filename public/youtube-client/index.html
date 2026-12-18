@@ -103,6 +103,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .watchchannel.link:hover{color:#fff;text-decoration:underline}
 .backbtn{display:inline-flex;align-items:center;gap:8px;background:var(--chip);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px;margin-bottom:14px}
 .backbtn svg{width:18px;height:18px;fill:currentColor;flex:none}
+.backbtn[hidden]{display:none}
+.searchback{max-width:100%;margin-bottom:12px}
+.searchback .searchbacklabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#jfSearchBack{margin-top:14px}
 .canvaswrap{background:#000;border-radius:12px;overflow:hidden;position:relative}
 #nc{width:100%;display:block;background:#000}
 #buffering{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:600;letter-spacing:.02em;z-index:3}
@@ -338,6 +342,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     </select>
   </div>
   <main>
+    <button class="backbtn searchback" id="ytSearchBack" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg><span class="searchbacklabel">Back to previous screen</span></button>
     <div class="statusline" id="statusLine"></div>
     <div class="grid" id="grid"></div>
     <div id="moreRow" hidden>
@@ -374,6 +379,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       <button class="ghostbtn" id="jfSignOut">Sign out</button>
       <button class="ghostbtn" id="jfSignOutCancel" hidden>Cancel</button>
     </div>
+    <button class="backbtn searchback" id="jfSearchBack" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg><span class="searchbacklabel">Back to previous screen</span></button>
     <div id="jfHome" hidden>
       <div id="jfShelves"></div>
       <div class="jftoolbar">
@@ -515,8 +521,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // so browser Back/Forward walk the same stack and a refresh
   // restores the view from the hash. The access token and the
   // Jellyfin session id never enter the hash or history state.
-  // Tab switches, search submits and the logo reset the stack
-  // to that tab's home/results entry. Full design notes sit
+  // Tab switches and the logo reset the stack to that tab's
+  // home entry. A submitted search instead PUSHES its results
+  // entry on top of the screen it was submitted from (Batch
+  // B2), so Back — browser or the in-app button on the
+  // results — returns to that exact pre-search screen, and
+  // Forward returns to the results. Full design notes sit
   // with the nav functions below (navPush/navReset/navShow).
   var navStack = [], navById = {}, navSeq = 0;
   var navPendingScroll = null; // {id, y, tries, until} restore in flight
@@ -1165,17 +1175,193 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     setCurrent(desc);
     for (var i = navStack.length - 1; i >= 0; i--) {
       if (navStack[i].view === view) {
+        // The list under this entry changed in place (chip or
+        // library tap on the results): any snapshot of its old
+        // list no longer describes it.
+        if (keyFn(navStack[i].desc) !== keyFn(desc)) navStack[i].snapshot = null;
         navStack[i].desc = desc;
         if (i === navStack.length - 1) navHistory(navStack[i], true);
+        updateSearchBackUI();
         return;
       }
     }
+    updateSearchBackUI();
   }
   function navSyncYtDesc(desc) {
     navSyncDesc('yt-home', desc, ytDescKey, function (d) { ytListDesc = d; ytListKey = ytDescKey(d); });
   }
   function navSyncJfDesc(desc) {
     navSyncDesc('jf-home', desc, jfDescKey, function (d) { jfDesc = d; });
+  }
+
+  // ---- search return (Batch B2) ---------------------------------
+  // A submitted search pushes its results entry over the
+  // pre-search entry instead of resetting the stack, so the
+  // pre-search screen is the entry directly beneath the
+  // results: browser Back and the in-app Back button on the
+  // results (for car browsers where chrome Back is not
+  // obvious) both delegate to the same history step, and
+  // Forward re-enters the results. Each submitted search is
+  // its own entry — search again from the results and Back
+  // walks back through the earlier results first; only an
+  // identical consecutive resubmit dedupes in place.
+  function isSearchEntry(e) {
+    if (!e || !e.desc) return false;
+    if (e.view === 'yt-home') return e.desc.kind === 'search' && e.desc.label === 'Search';
+    if (e.view === 'jf-home') return e.desc.gridMode === 'search';
+    return false;
+  }
+  // What the header search box shows for an entry: its query
+  // on submitted-search results, cleared everywhere else
+  // (a keyword-chip list is browsing, not a submitted search,
+  // so it does not put the chip name in the box).
+  function entrySearchBoxValue(e) {
+    return isSearchEntry(e) ? (e.desc.query || '') : '';
+  }
+  function searchBackLabel(parent) {
+    if (!parent) return 'Back to previous screen';
+    var d = parent.desc || {};
+    switch (parent.view) {
+      case 'yt-home':
+        if (isSearchEntry(parent)) return 'Back to results for "' + (d.query || '') + '"';
+        return 'Back to ' + (d.label || d.chip || 'Home');
+      case 'yt-channel': return 'Back to ' + (parent.name || 'channel');
+      case 'yt-watch': case 'jf-watch': return 'Back to video';
+      case 'jf-home':
+        if (isSearchEntry(parent)) return 'Back to results for "' + (d.query || '') + '"';
+        return 'Back to ' + (d.libName || 'library');
+      case 'jf-detail':
+        return 'Back to ' + ((parent.card && parent.card.title) || 'details');
+    }
+    return 'Back to previous screen';
+  }
+  // The in-app affordance: visible only on submitted-search
+  // results that have a pre-search entry beneath them (a
+  // results list adopted by a tab switch is a root and shows
+  // none). The label names where it returns to.
+  function updateSearchBackUI() {
+    var top = navTop();
+    var parent = navStack.length > 1 ? navStack[navStack.length - 2] : null;
+    var show = !!(top && parent && isSearchEntry(top));
+    var ytBtn = $('ytSearchBack'), jfBtn = $('jfSearchBack');
+    if (!ytBtn || !jfBtn) return;
+    ytBtn.hidden = !(show && top.view === 'yt-home');
+    jfBtn.hidden = !(show && top.view === 'jf-home');
+    if (show) {
+      var label = searchBackLabel(parent);
+      var btn = top.view === 'yt-home' ? ytBtn : jfBtn;
+      btn.querySelector('.searchbacklabel').textContent = label;
+      btn.setAttribute('aria-label', label);
+    }
+  }
+  $('ytSearchBack').onclick = function () { navBack(); };
+  $('jfSearchBack').onclick = function () { navBack(); };
+
+  // Exact list snapshots. The YouTube and Jellyfin grids are
+  // single DOM nodes reused by every list on their tab, so a
+  // search overwrites the pre-search list (and Back would
+  // otherwise re-fetch it — fresh, but not the screen that was
+  // left, and paged-in cards would be gone). When a home entry
+  // is about to be overwritten by a different list, its grid
+  // nodes move into a fragment on the entry (handlers intact)
+  // with the status/pagination/selection state around them;
+  // returning restores them verbatim instead of re-fetching.
+  // A list still loading is never snapshotted — returning to
+  // it re-fetches, so no skeleton can stick. Channel, detail
+  // and watch keep their own DOM and need no snapshot.
+  function ytGridSettled() {
+    var g = $('grid');
+    if (!g.children.length || g.querySelector('.skel')) return false;
+    var st = g.querySelector('.state');
+    return !(st && /^(Loading|Searching)/.test(st.textContent));
+  }
+  function jfGridSettled() {
+    var g = $('jfGrid');
+    if (!g.children.length) return false;
+    var st = g.querySelector('.state');
+    if (st && /^(Loading|Searching)/.test(st.textContent)) return false;
+    if (!$('jfShelves').hidden) {
+      var loading = $('jfShelves').querySelectorAll('.jfstate');
+      for (var i = 0; i < loading.length; i++) {
+        if (/^Loading/.test(loading[i].textContent)) return false;
+      }
+    }
+    return true;
+  }
+  function moveChildren(el) {
+    var frag = document.createDocumentFragment();
+    while (el.firstChild) frag.appendChild(el.firstChild);
+    return frag;
+  }
+  function captureHomeSnapshot(owner) {
+    if (owner.view === 'yt-home') {
+      if (!ytGridSettled()) return;
+      owner.snapshot = {
+        frag: moveChildren($('grid')), status: $('statusLine').textContent,
+        homeKind: homeKind, homeCont: homeCont, homeQuery: homeQuery,
+        gridIds: Array.from(gridIds),
+        // From the descriptor, not the live var: a search
+        // submit clears the active chip before navShow
+        // captures this snapshot.
+        activeChip: (owner.desc && owner.desc.chip != null) ? owner.desc.chip : activeChip,
+      };
+    } else if (owner.view === 'jf-home') {
+      if (!jfGridSettled()) return;
+      owner.snapshot = {
+        frag: moveChildren($('jfGrid')),
+        shelvesFrag: moveChildren($('jfShelves')), shelvesHidden: $('jfShelves').hidden,
+        status: $('jfStatus').textContent, jfGridMode: jfGridMode,
+        jfSearchQ: jfSearchQ, jfLib: jfLib,
+        sort: $('jfSort').value, sortHidden: $('jfSortRow').hidden,
+      };
+    }
+  }
+  // Before navShow renders a home entry with a different list
+  // than the grid currently shows, snapshot the current grid
+  // onto the entry it belongs to — the previous top on
+  // Back/Forward/search-submit, or the home entry beneath a
+  // channel/detail/watch the search was submitted from.
+  function maybeCaptureHomeSnapshot(entry, prev, opts) {
+    if (entry.view !== 'yt-home' && entry.view !== 'jf-home') return;
+    if (prev && prev.id === entry.id) return;
+    var curKey = entry.view === 'yt-home' ? ytListKey : jfDescKey(jfDesc);
+    var targetKey = entry.view === 'yt-home' ? ytDescKey(entry.desc) : jfDescKey(entry.desc);
+    if (!curKey || (curKey === targetKey && !opts.forceRender)) return;
+    var candidates = [prev].concat(navStack);
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (!c || c.id === entry.id || c.view !== entry.view) continue;
+      var k = c.view === 'yt-home' ? ytDescKey(c.desc) : jfDescKey(c.desc);
+      if (k === curKey) { captureHomeSnapshot(c); return; }
+    }
+  }
+  function restoreHomeSnapshot(entry) {
+    var snap = entry.snapshot;
+    if (!snap) return false;
+    entry.snapshot = null; // consumed; next departure re-captures
+    if (entry.view === 'yt-home') {
+      gridSeq++; // an in-flight list fetch must not overwrite this
+      homeLoading = false; homeLoadingSeq = 0;
+      var g = $('grid'); g.innerHTML = ''; g.appendChild(snap.frag);
+      setStatus(snap.status);
+      homeKind = snap.homeKind; homeCont = snap.homeCont; homeQuery = snap.homeQuery;
+      gridIds = new Set(snap.gridIds);
+      activeChip = snap.activeChip; setActiveChip(activeChip);
+      ytListDesc = entry.desc; ytListKey = ytDescKey(entry.desc);
+      setMoreUI();
+    } else {
+      jfGridSeq++; jfShelfSeq++;
+      var jg = $('jfGrid'); jg.innerHTML = ''; jg.appendChild(snap.frag);
+      var sh = $('jfShelves'); sh.innerHTML = ''; sh.appendChild(snap.shelvesFrag);
+      sh.hidden = snap.shelvesHidden;
+      $('jfStatus').textContent = snap.status;
+      jfGridMode = snap.jfGridMode; jfSearchQ = snap.jfSearchQ; jfLib = snap.jfLib;
+      jfDesc = entry.desc;
+      $('jfSort').value = snap.sort; $('jfSortRow').hidden = snap.sortHidden;
+      jfSyncLibChips(entry.desc && entry.desc.gridMode === 'search' ? null : (entry.desc && entry.desc.libId));
+      jfHomeLoaded = true;
+    }
+    return true;
   }
 
   // Forward navigation. The caller renders the new view itself
@@ -1199,7 +1385,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     navHistory(entry, false);
     return entry;
   }
-  // Stack reset (logo, tab switch, search submit): the new
+  // Stack reset (logo, tab switch, empty search): the new
   // entry becomes the root. It still gets its own history
   // entry, so browser Back returns to the pre-reset view with
   // its origin chain intact (via stackIds), while in-app Back
@@ -1215,7 +1401,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     navShow(entry, { prev: prev, restore: false, reset: opts.reset, forceRender: opts.forceRender });
     return entry;
   }
-  // In-app Back (watch/detail/channel buttons, error overlay):
+  // In-app Back (watch/detail/channel buttons, error overlay,
+  // and the search-results Back button):
   // delegate to browser history when the current history entry
   // is ours, so in-app and browser Back are the same path.
   // After a refresh-restore the synthetic parent is a real
@@ -1327,7 +1514,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function navShow(entry, opts) {
     opts = opts || {};
     var prev = opts.prev || null;
+    // Snapshot the grid being overwritten onto its owner entry
+    // before anything renders over it (search return, B2).
+    maybeCaptureHomeSnapshot(entry, prev, opts);
     navSetTab(entry.tab);
+    // Search box reflects the screen shown on Back/Forward,
+    // boot, external routes and search submits: the query on
+    // results, cleared on the pre-search screen. Tab/logo
+    // resets keep the caller's cleared box as before.
+    if (opts.restore || opts.reset === 'boot' || opts.reset === 'search' || !opts.reset) {
+      $('q').value = entrySearchBoxValue(entry);
+    }
     // Leaving watch: stop playback, except watch -> channel,
     // which keeps the paused player for the return trip.
     if (prev && (prev.view === 'yt-watch' || prev.view === 'jf-watch') &&
@@ -1347,16 +1544,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
     if (entry.view === 'yt-home') {
       navVisibility(entry);
-      if (entry.desc && entry.desc.kind === 'search' &&
-          (opts.restore || !opts.reset || opts.reset === 'boot')) $('q').value = entry.desc.query || '';
-      if (opts.forceRender || ytListKey !== ytDescKey(entry.desc)) navRenderYtList(entry.desc);
+      if (opts.restore && entry.snapshot) restoreHomeSnapshot(entry);
+      else if (opts.forceRender || ytListKey !== ytDescKey(entry.desc)) navRenderYtList(entry.desc);
     } else if (entry.view === 'jf-home') {
       navVisibility(entry);
       jfSyncAccountUI();
-      if (entry.desc && entry.desc.gridMode === 'search' &&
-          (opts.restore || !opts.reset || opts.reset === 'boot')) $('q').value = entry.desc.query || '';
       if (jfSess && !jfDead) {
-        if (opts.reset === 'jfTab') {
+        if (opts.restore && entry.snapshot) {
+          restoreHomeSnapshot(entry);
+        } else if (opts.reset === 'jfTab') {
           jfLoadHome(); // tab switch: shelves + first library, as before
         } else if (opts.reset === 'jfLogo') {
           // Library home: shelves restored above the grid.
@@ -1416,14 +1612,24 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         pauseOnLoad = false;
         navVisibility(entry);
         updateSeekUI(); // paused (or Replay) label, refreshed now
-      } else if (entry.view === 'yt-watch') {
-        // Refresh/Forward restart playback at the saved spot
-        // (entry.pos, else the local YouTube progress).
-        if (entry.pos != null && entry.pos > 0) startPlayback(entry.item, entry.pos, 'apply');
-        else play(entry.item, 'apply');
-      } else if (entry.item && entry.item.title && !entry.bootFetch) {
-        if (entry.pos != null && entry.pos > 0) startPlayback(entry.item, entry.pos, 'apply');
-        else jfPlayItem(entry.item, null, 'apply');
+      } else if (entry.view === 'yt-watch' || (entry.item && entry.item.title && !entry.bootFetch)) {
+        // Returning from search results to the video that was
+        // playing restores it PAUSED at the position it was
+        // left — the search interrupted it, so it must not
+        // blast back to life on Back. Other restores
+        // (Forward/refresh) restart playback at the saved spot
+        // as before (entry.pos, else local progress / the
+        // Jellyfin resume point).
+        var fromSearch = !!(opts.restore && prev && isSearchEntry(prev));
+        if (fromSearch && entry.pos != null) {
+          startPlayback(entry.item, entry.pos, 'apply', { paused: true });
+        } else if (entry.pos != null && entry.pos > 0) {
+          startPlayback(entry.item, entry.pos, 'apply');
+        } else if (entry.view === 'yt-watch') {
+          play(entry.item, 'apply', fromSearch ? { paused: true } : null);
+        } else {
+          jfPlayItem(entry.item, null, 'apply', fromSearch ? { paused: true } : null);
+        }
       } else {
         // Refresh straight into a Jellyfin watch hash: fetch
         // the item first so playback resumes at the server's
@@ -1458,6 +1664,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           });
       }
     }
+    updateSearchBackUI();
     if (opts.restore) navScrollRestore(entry);
     else { navPendingScroll = null; window.scrollTo(0, 0); }
   }
@@ -1833,8 +2040,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // entry over the origin view, capturing its scroll);
   // 'replace' = restart of the same watch entry (seek, quality,
   // audio switch, Retry, Replay); 'apply' = Back/Forward/boot
-  // is rendering an existing watch entry.
-  function startPlayback(it, startSec, navMode) {
+  // is rendering an existing watch entry. opts.paused loads
+  // the player paused at startSec (returning from search).
+  function startPlayback(it, startSec, navMode, opts) {
     var watchView = it.provider === 'jellyfin' ? 'jf-watch' : 'yt-watch';
     if (navMode !== 'replace' && navMode !== 'apply') {
       navPush(navEntry(watchView, { item: Object.assign({}, it), pos: startSec }));
@@ -1849,7 +2057,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var token = ++playSeq;
     teardownStreams();
     clearPlaybackError();
-    wcEnded = false; pauseOnLoad = false;
+    wcEnded = false; pauseOnLoad = !!(opts && opts.paused);
     cur = it; curId = it.id;
     // Quality only steers the YouTube stream-info; Jellyfin
     // ignores it, so changing it there full-restarted the stream
@@ -1876,7 +2084,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       : (it.channel || '');
     npCh.className = 'watchchannel' + (curChannelId ? ' link' : '');
     npCh.onclick = curChannelId ? function () { openChannel(curChannelId, curChannelName, true); } : null;
-    $('npState').textContent = baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…';
+    $('npState').textContent = pauseOnLoad ? 'Paused'
+      : baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…';
     updateSeekUI();
 
     // Details panel (YouTube): stats, description, chapters, and —
@@ -2242,14 +2451,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           wcFirstFrame = true;
           seekInFlight = false;
           setBufferingUI(false);
-          $('npState').textContent = 'Playing';
+          $('npState').textContent = (wcPlayer && wcPlayer.paused) ? 'Paused' : 'Playing';
           updateSeekUI();
         },
         onBuffering: function (b) {
           if (token !== playSeq || wcFatal) return;
           setBufferingUI(b, 'Buffering…');
-          if (b) $('npState').textContent = 'Buffering…';
-          else if (wcFirstFrame) $('npState').textContent = 'Playing';
+          if (b && !(wcPlayer && wcPlayer.paused)) $('npState').textContent = 'Buffering…';
+          else if (wcFirstFrame) $('npState').textContent = (wcPlayer && wcPlayer.paused) ? 'Paused' : 'Playing';
         },
         onEnded: function () {
           if (token !== playSeq || wcFatal) return;
@@ -2681,18 +2890,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (tr) loadCues(tr);
   };
 
-  function play(it, navMode) {
+  function play(it, navMode, opts) {
     // YouTube only: resume where the browser last left off (Jellyfin
     // already resumes via its own resumeSec). Near the start or the
     // end, just start from 0.
     if (!it.provider || it.provider === 'youtube') {
       var saved = ytProgress[it.id];
       if (saved && saved.pos > 15 && saved.dur && saved.pos < saved.dur - 30) {
-        startPlayback(it, saved.pos, navMode);
+        startPlayback(it, saved.pos, navMode, opts);
         return;
       }
     }
-    startPlayback(it, 0, navMode);
+    startPlayback(it, 0, navMode, opts);
   }
 
   function stopPlayback() {
@@ -2780,16 +2989,31 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     q.placeholder = curTab === 'jellyfin' ? 'Search your library…' : 'Search YouTube';
     document.body.setAttribute('data-tab', curTab);
   }
-  // Search submits and tab switches reset the nav stack to
-  // that tab's home/results entry, leaving detail/channel/
-  // watch views behind (results render into homeView/jfView,
-  // so submitting from a detail or channel page used to render
-  // invisibly behind it). Clearing the stack — jfDetailId with
-  // it, via navShow — means Back from a later playback returns
-  // to the results/shelves, not the page search navigated away
-  // from; Play -> Back from a detail page still returns there.
-  // Leaving the watch view stops playback (navShow), so no
-  // invisible audio plays behind the results.
+  // A submitted search PUSHES its results entry on top of
+  // the screen it was submitted from (home, channel, detail,
+  // watch, earlier results), leaving that screen as the entry
+  // directly beneath: browser Back and the results' in-app
+  // Back button return to it exactly (scroll, detail/season,
+  // channel grid, shelves/library, paused watch position),
+  // and Forward returns to the results. Results render into
+  // homeView/jfView, so submitting from a detail/channel/
+  // watch page switches the view to them (navShow) and stops
+  // playback — no invisible audio behind the results. Play
+  // from the results pushes over them, so its Back lands on
+  // the results, and the next Back on the pre-search screen.
+  // An identical consecutive resubmit refreshes in place
+  // (navPush dedupe) instead of stacking a duplicate step.
+  // Empty submits keep the Batch C behaviour — go to that
+  // tab's home as a stack reset; browser Back still returns
+  // to whatever the empty submit left (results included).
+  function navPushSearch(entry) {
+    var prev = navTop();
+    var pushed = navPush(entry);
+    // Identical resubmit deduped onto the same entry: force
+    // the re-render navShow would otherwise skip as unchanged.
+    navShow(pushed, { prev: prev, restore: false, reset: 'search', forceRender: pushed === prev });
+    return pushed;
+  }
   function doUnifiedSearch() {
     var q = $('q').value.trim();
     var top = navTop();
@@ -2798,6 +3022,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         // Empty search returns to library home — shelves back,
         // current library in the grid — never a silent no-op
         // that leaves search results (or a detail page) up.
+        $('q').value = '';
         if (top && top.view === 'jf-home' && navStack.length === 1 &&
             top.desc && top.desc.gridMode === 'library') {
           jfShowShelves(true);
@@ -2807,28 +3032,27 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         navReset(navEntry('jf-home', { desc: jfPlainDesc(jfLib) }), { reset: 'jfLogo' });
         return;
       }
-      var jfEntry = navEntry('jf-home', {
+      navPushSearch(navEntry('jf-home', {
         desc: { gridMode: 'search', query: q, libId: '', libName: '', libType: '' },
-      });
-      if (top && navKey(top) === navKey(jfEntry) && navStack.length === 1) {
-        jfDoSearch(q, false, { scroll: true }); top.scroll = 0; return;
-      }
-      navReset(jfEntry, { reset: 'search' });
+      }));
       return;
     }
     setActiveChip('');
     if (!q) {
       // Empty search reloads plain home, as doSearch('') did.
+      $('q').value = '';
+      if (top && top.view === 'yt-home' && navStack.length === 1 &&
+          top.desc && top.desc.kind === 'home' && !top.desc.chipParams && !top.desc.chipToken) {
+        // Already plain home: reload it in place, no new step.
+        navShow(top, { prev: top, restore: false, reset: 'search', forceRender: true });
+        return;
+      }
       navReset(navEntry('yt-home', { desc: ytPlainDesc() }), { reset: 'search', forceRender: true });
       return;
     }
     var desc = ytPlainDesc();
     desc.kind = 'search'; desc.label = 'Search'; desc.query = q; desc.chip = '';
-    var ytEntry = navEntry('yt-home', { desc: desc });
-    if (top && navKey(top) === navKey(ytEntry) && navStack.length === 1) {
-      doSearch(q, 'Search'); window.scrollTo(0, 0); top.scroll = 0; return;
-    }
-    navReset(ytEntry, { reset: 'search' });
+    navPushSearch(navEntry('yt-home', { desc: desc }));
   }
   function showTab(name) {
     var top = navTop();
@@ -3177,6 +3401,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     // stream-info failure transitions immediately (above).
     var top = navTop();
     if (top && top.view !== 'jf-watch') navVisibility(top);
+    updateSearchBackUI();
   }
   // Human sentence for a failed Jellyfin fetch, mirroring the
   // YouTube listErrorMessage pattern: code in, sentence out,
@@ -3268,7 +3493,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     return play;
   }
   // Play a Jellyfin item at its resume point when it has one.
-  function jfPlayItem(it, extra, navMode) {
+  function jfPlayItem(it, extra, navMode, opts) {
     if (jfDead || !jfSess) {
       // Play would fail: show the re-auth state instead of
       // starting a doomed playback.
@@ -3278,7 +3503,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       return;
     }
     var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
-    startPlayback(jfPlayObj(it, extra), startAt, navMode);
+    startPlayback(jfPlayObj(it, extra), startAt, navMode, opts);
   }
   // Continue Watching / Next Up only. Refreshed every time the
   // Jellyfin home becomes visible again — after playback the
@@ -3394,7 +3619,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // Bring the results grid into view (search submit, library
   // chip): the status line is the top of the results block.
   function jfScrollToGrid() {
-    var el = $('jfStatus');
+    // On search results the Back button above the toolbar is
+    // the top of the results block — land on it, not past it.
+    var back = $('jfSearchBack');
+    var el = (back && !back.hidden) ? back : $('jfStatus');
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView();
     else window.scrollTo(0, 0);
   }
@@ -4059,7 +4287,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (keepSeason) {
       var active = box.querySelector('.chip.active');
       if (active && active.dataset.seasonId) keepId = active.dataset.seasonId;
-    } else {
+    }
+    if (!keepId) {
+      for (var ni = navStack.length - 1; ni >= 0; ni--) {
+        if (navStack[ni].view === 'jf-detail' && navStack[ni].itemId === id && navStack[ni].seasonId) {
+          keepId = navStack[ni].seasonId;
+          break;
+        }
+      }
+    }
+    if (!keepSeason) {
       box.innerHTML = '';
       var lh = document.createElement('div'); lh.className = 'shelfhead'; lh.textContent = 'Episodes';
       box.appendChild(lh);
@@ -4093,6 +4330,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         b.onclick = function () {
           chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
           b.classList.add('active');
+          // Remember the browsed season on the detail entry,
+          // so returning to it (search Back, detail chain)
+          // reopens on this season even if the detail DOM was
+          // overwritten by another title meanwhile.
+          for (var ni = navStack.length - 1; ni >= 0; ni--) {
+            if (navStack[ni].view === 'jf-detail' && navStack[ni].itemId === id) {
+              navStack[ni].seasonId = s.id;
+              break;
+            }
+          }
           jfLoadEpisodes(id, s.id, list);
         };
         chipById[s.id] = b;
@@ -4358,6 +4605,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       navHistory(top, true);
     }
     if (top) navVisibility(top);
+    updateSearchBackUI();
   };
   // Progress reporting: what makes Continue Watching and watched
   // state true on the Jellyfin server. Called from the player hooks.

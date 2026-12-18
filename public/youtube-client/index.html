@@ -72,6 +72,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .thumbwrap{position:relative;border-radius:12px;overflow:hidden;background:var(--surface-2);aspect-ratio:16/9}
 .thumbwrap img{width:100%;height:100%;display:block;object-fit:cover}
 .durbadge{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.85);color:#fff;font-size:12.5px;font-weight:500;padding:2px 5px;border-radius:4px}
+/* Play badge = tapping plays immediately (YouTube cards, episode
+   rows). Jellyfin poster cards open a detail page instead and
+   deliberately carry no badge, so the badge always means Play. */
+.playbadge{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:56px;height:56px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;pointer-events:none}
+.playbadge svg{width:26px;height:26px;fill:#fff;margin-left:3px}
+.playbadge.small{width:44px;height:44px}
+.playbadge.small svg{width:20px;height:20px}
 .cardmeta{display:flex;gap:12px;margin-top:12px}
 .avatar{width:36px;height:36px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:15px;color:#fff}
 .cardtext{min-width:0}
@@ -172,6 +179,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .authcard .form .bigbtn{margin-top:22px}
 .authcard .err{color:#ff8a80;font-size:14.5px;margin-top:12px;min-height:20px;line-height:1.45}
 .shelfhead{font-size:20px;font-weight:700;margin:28px 0 12px}
+/* Inline state lines for shelves/sections (loading / empty /
+   error+Retry), smaller than the grid-level .state. */
+.jfstate{color:var(--sub);font-size:15px;line-height:1.5;padding:10px 2px 4px}
+.jfstate.err{color:#ff7b7b}
+.jfstate .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:12px;color:var(--text)}
+#jfShelves[hidden]{display:none}
 .shelf{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
 .shelf::-webkit-scrollbar{display:none}
 .pcard{flex:none;width:158px;cursor:pointer}
@@ -198,8 +211,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .castlist .cm{font-size:15px;line-height:1.45}
 .castlist .cm .role{color:var(--sub);font-size:14px}
 .secthead{font-size:19px;font-weight:700;margin:26px 0 4px}
-.jfbtns{margin-top:20px}
-.jfbtns .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+/* The button block sits directly under the hero (Play first,
+   before overview/cast) and reserves its rows' height so
+   late-arriving controls (series next-episode, audio/subtitle
+   pickers, favourite) fill in without shifting the targets
+   already on screen. */
+.jfbtns{margin-top:16px;min-height:56px}
+.jfbtns .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;min-height:56px}
+.jfbtns .row.opts.reserved{color:var(--sub);font-size:15px}
+.jfdetailnote{color:#ff8a80;font-size:15px;line-height:1.5;margin-top:12px}
+.jfdetailnote:empty{display:none}
+.jfdetailnote .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:10px;color:var(--text)}
 .jfbtns .row + .row{margin-top:14px}
 .jfbtns .row.opts{padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
 .jfbtns .row.toggles .btn{background:var(--surface);border:1px solid var(--line)}
@@ -218,7 +240,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .eprow .enum{flex:none;font-size:19px;font-weight:700;color:var(--sub);min-width:30px;text-align:right;padding-top:2px}
 .eprow .ebody{flex:1;min-width:0}
 .eprow .etitle{font-size:16.5px;font-weight:600}
-.eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px}
+.eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.eprow .epdetails{flex:none;align-self:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:600;min-height:56px;color:var(--text)}
 .eprow .emeta{color:var(--sub);font-size:14px;margin-top:5px}
 .eprow .tick{flex:none;color:#69d58a;font-size:19px;padding-top:2px}
 #vDetails{margin-top:24px;max-width:980px}
@@ -330,8 +353,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   <div class="jfwrap">
     <div class="authcard" id="jfConnect">
       <div class="grow">
-        <h2>Your Jellyfin library, in the car</h2>
-        <p>Sign in once with your Jellyfin account. The password is used once to sign in and is never stored — TeslaDrive keeps only the session token.</p>
+        <h2 id="jfConnectTitle">Your Jellyfin library, in the car</h2>
+        <p id="jfConnectText">Sign in once with your Jellyfin account. The password is used once to sign in and is never stored — TeslaDrive keeps only the session token.</p>
       </div>
       <div class="form">
         <label for="jfUrl">Server address</label>
@@ -347,7 +370,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     <div class="authcard" id="jfAccount" hidden>
       <div class="acctav" id="jfAcctAv">J</div>
       <div class="grow"><h2 id="jfAcctName">Jellyfin</h2><p id="jfAcctSrv"></p></div>
+      <button class="bigbtn" id="jfSignInAgain" hidden>Sign in again</button>
       <button class="ghostbtn" id="jfSignOut">Sign out</button>
+      <button class="ghostbtn" id="jfSignOutCancel" hidden>Cancel</button>
     </div>
     <div id="jfHome" hidden>
       <div id="jfShelves"></div>
@@ -379,10 +404,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         <div class="m" id="jfDetailSub"></div>
       </div>
     </div>
+    <div class="jfbtns" id="jfDetailBtns"></div>
+    <div class="jfdetailnote" id="jfDetailNote"></div>
     <div class="jfmeta" id="jfDetailMeta"></div>
     <div class="jfoverview" id="jfDetailOverview"></div>
     <div class="jfcast" id="jfDetailCast"></div>
-    <div class="jfbtns" id="jfDetailBtns"></div>
     <div id="jfSeriesBox"></div>
     <div id="jfSimilarBox"></div>
   </div>
@@ -504,6 +530,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var channelLoadedId = ''; // channel whose grid is in the DOM
   var jfDetailDomId = null; // detail item currently rendered in the DOM
   var jfHomeLoaded = false; // shelves/libraries have loaded at least once
+  // Dead-session state (Batch C #18): jfSess still holds the
+  // identity (for prefill) but the token no longer works. Every
+  // surface then shows the one re-auth state instead of its own
+  // error; jfReauthOpen tracks the revealed sign-in form.
+  var jfDead = false, jfReauthOpen = false;
+  var JF_EXPIRED_MSG = 'Your Jellyfin session expired. Sign in again to keep browsing and playing your library.';
   var gridSeq = 0; // sequencing for home/channel fetches: newest request wins
   // Playback state: the WebCodecs player owns the real timeline
   // (position, buffering, pause); these vars track only what the UI
@@ -640,6 +672,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var tw = document.createElement('div'); tw.className = 'thumbwrap';
     var img = document.createElement('img'); img.alt = ''; thumb(it.id, img);
     tw.appendChild(img);
+    // Instant-play surface: the badge says tapping plays (unlike
+    // Jellyfin poster cards, which open detail and have none).
+    var pbadge = document.createElement('span'); pbadge.className = 'playbadge';
+    pbadge.innerHTML = ICONS.play;
+    tw.appendChild(pbadge);
     var dur = fmtDur(it.duration);
     if (dur) {
       var badge = document.createElement('span'); badge.className = 'durbadge';
@@ -1205,7 +1242,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('tabBtnJf').classList.toggle('active', tab === 'jellyfin');
   }
   function navVisibility(entry) {
-    var jfSignedOut = (entry.view === 'jf-detail' || entry.view === 'jf-watch') && !jfSess;
+    // Signed out OR dead session: the re-auth card in jfView
+    // stands in for detail/watch, and signing in re-shows the
+    // entry underneath (the nav stack never moved).
+    var jfSignedOut = (entry.view === 'jf-detail' || entry.view === 'jf-watch') && (!jfSess || jfDead);
     $('homeView').style.display = entry.view === 'yt-home' ? 'block' : 'none';
     $('jfView').style.display = (entry.view === 'jf-home' || jfSignedOut) ? 'block' : 'none';
     $('jfDetail').style.display = (entry.view === 'jf-detail' && !jfSignedOut) ? 'block' : 'none';
@@ -1213,10 +1253,39 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('channelView').style.display = entry.view === 'yt-channel' ? 'block' : 'none';
     $('tabBar').style.display = (entry.view === 'yt-watch' || entry.view === 'jf-watch' || entry.view === 'yt-channel') ? 'none' : '';
   }
+  // The one re-auth state, shared by every Jellyfin surface:
+  // signed out shows the connect form; a dead session shows the
+  // account card as session-expired with a "Sign in again"
+  // action that reveals the prefilled form; signed in shows
+  // the account card and the library. Shelves/grid/detail never
+  // show their own contradictory session errors underneath.
   function jfSyncAccountUI() {
-    $('jfConnect').hidden = !!jfSess;
+    $('jfConnect').hidden = !!jfSess && !(jfDead && jfReauthOpen);
     $('jfAccount').hidden = !jfSess;
-    $('jfHome').hidden = !jfSess;
+    $('jfHome').hidden = !jfSess || jfDead;
+    $('jfSignInAgain').hidden = !jfDead;
+    if (jfSess) {
+      $('jfAcctName').textContent = jfSess.userName ? jfSess.userName : 'Jellyfin';
+      $('jfAcctAv').textContent = (jfSess.userName || 'J').charAt(0).toUpperCase();
+      $('jfAcctSrv').textContent = jfDead ? JF_EXPIRED_MSG
+        : (jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || ''));
+    }
+    $('jfConnectTitle').textContent = jfDead ? 'Sign in again' : 'Your Jellyfin library, in the car';
+    $('jfConnectText').textContent = jfDead ? JF_EXPIRED_MSG
+      : 'Sign in once with your Jellyfin account. The password is used once to sign in and is never stored — TeslaDrive keeps only the session token.';
+    if (!$('jfConnectBtn').disabled) $('jfConnectBtn').textContent = jfDead ? 'Sign in again' : 'Connect';
+  }
+  // Prefill server + username for re-login (never the password):
+  // from the dead/current session first, else the last
+  // successful sign-in remembered on this browser.
+  function jfPrefillConnect() {
+    var last = null;
+    try { last = JSON.parse(localStorage.getItem('jfLastLogin') || 'null'); } catch (e) {}
+    var url = (jfSess && jfSess.url) || (last && last.url) || '';
+    var user = (jfSess && jfSess.userName) || (last && last.userName) || '';
+    if (url) $('jfUrl').value = url;
+    if (user) $('jfUser').value = user;
+    $('jfPass').value = '';
   }
   function pauseWatchForChannel() {
     // No mini-player: leaving the watch view for a channel must
@@ -1286,23 +1355,28 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfSyncAccountUI();
       if (entry.desc && entry.desc.gridMode === 'search' &&
           (opts.restore || !opts.reset || opts.reset === 'boot')) $('q').value = entry.desc.query || '';
-      if (jfSess) {
+      if (jfSess && !jfDead) {
         if (opts.reset === 'jfTab') {
           jfLoadHome(); // tab switch: shelves + first library, as before
         } else if (opts.reset === 'jfLogo') {
+          // Library home: shelves restored above the grid.
+          jfShowShelves(true);
           jfLoadShelves();
           if (jfLib) jfLoadLibrary(jfLib); else jfLoadHome();
         } else if (opts.reset === 'search') {
           if (!jfHomeLoaded) jfLoadHome({ skipGrid: true });
-          jfDoSearch(entry.desc.query);
+          jfDoSearch(entry.desc.query, false, { scroll: true });
         } else if (!jfHomeLoaded) {
           jfLoadHome({ libId: entry.desc.libId, skipGrid: entry.desc.gridMode === 'search' });
           if (entry.desc.gridMode === 'search') jfDoSearch(entry.desc.query);
         } else if (jfDescKey(jfDesc) !== jfDescKey(entry.desc)) {
           jfLoadShelves();
           if (entry.desc.gridMode === 'search') jfDoSearch(entry.desc.query);
-          else if (entry.desc.libId) jfLoadLibrary({ id: entry.desc.libId, name: entry.desc.libName, type: entry.desc.libType });
-          else jfLoadHome();
+          else {
+            jfShowShelves(true); // back to library home
+            if (entry.desc.libId) jfLoadLibrary({ id: entry.desc.libId, name: entry.desc.libName, type: entry.desc.libType });
+            else jfLoadHome();
+          }
         } else if (opts.reset !== 'showOnly') {
           // Return from detail/playback: shelves and grid
           // re-fetch so progress reflects what was just watched.
@@ -1321,9 +1395,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     } else if (entry.view === 'jf-detail') {
       navVisibility(entry);
       jfSyncAccountUI();
-      if (!jfSess) {
-        // Signed out: the connect form stands in; signing in
-        // re-shows this entry (see the connect handler).
+      if (!jfSess || jfDead) {
+        // Signed out / dead session: the re-auth card stands
+        // in; signing in re-shows this entry (connect handler).
       } else if (jfDetailDomId === entry.itemId) {
         // Page still rendered (return from playback, or from
         // home): refresh in place so Resume/progress are
@@ -1334,8 +1408,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       }
     } else if (entry.view === 'yt-watch' || entry.view === 'jf-watch') {
       jfSyncAccountUI();
-      if (entry.view === 'jf-watch' && !jfSess) {
-        navVisibility(entry); // connect form; sign-in re-shows
+      if (entry.view === 'jf-watch' && (!jfSess || jfDead)) {
+        navVisibility(entry); // re-auth card; sign-in re-shows
       } else if (prev && prev.view === 'yt-channel' && cur && curId === entry.item.id) {
         // Channel opened from this watch view: the player was
         // paused, not torn down — just show it again.
@@ -1358,22 +1432,28 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         $('npTitle').textContent = 'Loading…';
         $('npState').textContent = 'Loading…';
         var watchId = entry.item.id;
-        fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(watchId)))
-          .then(function (r) { return r.json(); }).then(function (d) {
+        jfFetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(watchId)))
+          .then(function (d) {
             var top = navTop();
             if (!top || top.id !== entry.id) return; // navigated away
+            // Dead session: stay on this watch entry under the
+            // re-auth card so signing in restarts this playback.
+            if (jfDead) { navVisibility(entry); jfSyncAccountUI(); return; }
             if (!d || !d.ok || !d.item) { navBack(); return; } // land on the detail instead
             entry.bootFetch = false;
             entry.item = {
               provider: 'jellyfin', id: d.item.id, title: d.item.title,
               duration: d.item.duration || undefined,
               resumeSec: d.item.resumeSec, type: d.item.type,
+              series: d.item.series, seriesId: d.item.seriesId,
+              season: d.item.season, episode: d.item.episode,
             };
             var parent = navStack.length > 1 ? navStack[navStack.length - 2] : null;
             if (parent && parent.view === 'jf-detail' && parent.itemId === watchId) parent.card = d.item;
             jfPlayItem(entry.item, null, 'apply');
           }).catch(function () {
             var top = navTop();
+            if (jfDead) { if (top && top.id === entry.id) { navVisibility(entry); jfSyncAccountUI(); } return; }
             if (top && top.id === entry.id) navBack();
           });
       }
@@ -1388,7 +1468,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var top = navTop();
     if (curTab === 'jellyfin') {
       if (top && top.view === 'jf-home' && navStack.length === 1 &&
-          top.desc && top.desc.gridMode === 'library') { window.scrollTo(0, 0); return; }
+          top.desc && top.desc.gridMode === 'library') {
+        jfShowShelves(true); // logo = library home, shelves back
+        window.scrollTo(0, 0); return;
+      }
       navReset(navEntry('jf-home', { desc: jfPlainDesc(jfLib) }), { reset: 'jfLogo' });
     } else {
       if (top && top.view === 'yt-home' && navStack.length === 1 &&
@@ -1786,7 +1869,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('liveBadge').hidden = true;
     curChannelId = it.channelId || ''; curChannelName = it.channel || '';
     var npCh = $('npChannel');
-    npCh.textContent = it.channel || '';
+    // Jellyfin episodes carry their watch context in the
+    // channel line: "Series · S2 E4".
+    npCh.textContent = (it.provider === 'jellyfin' && it.series)
+      ? it.series + (it.season != null ? ' · S' + it.season : '') + (it.episode != null ? ' E' + it.episode : '')
+      : (it.channel || '');
     npCh.className = 'watchchannel' + (curChannelId ? ' link' : '');
     npCh.onclick = curChannelId ? function () { openChannel(curChannelId, curChannelName, true); } : null;
     $('npState').textContent = baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…';
@@ -2023,6 +2110,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       case 'stream-unreachable': return "This title's stream couldn't be reached — it may be unavailable right now.";
       case 'jellyfin-unreachable': return "Couldn't reach your Jellyfin server — check that it's running, then try again.";
       case 'jellyfin-not-configured': return 'Sign in to Jellyfin first.';
+      case 'jellyfin-session-expired': return JF_EXPIRED_MSG;
       case 'media-token-expired': return 'This playback session expired — tap Retry to start it again.';
       case 'upstream-unreachable': return "The video source couldn't be reached — try again in a moment.";
       case 'refresh-failed': return "The stream link expired and couldn't be renewed — tap Retry.";
@@ -2292,6 +2380,20 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (token !== playSeq) return;
       beaconDiag('wc-error', { err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube', firstFrame: false });
       wcActive = false;
+      // Dead Jellyfin session: no Retry overlay (it would fail
+      // the same way) — the one re-auth state stands in for
+      // this watch entry, and signing in restarts playback.
+      if (it.provider === 'jellyfin' && e && (e.code === 'jellyfin-session-expired' ||
+          (e.code === 'jellyfin-not-configured' && jfSess))) {
+        jfSessionExpired();
+        setBufferingUI(false);
+        clearPlaybackError();
+        $('npState').textContent = JF_EXPIRED_MSG;
+        var top = navTop();
+        if (top) navVisibility(top);
+        jfSyncAccountUI();
+        return;
+      }
       showPlaybackError(e, baseTimeSec);
     });
   }
@@ -2693,16 +2795,23 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var top = navTop();
     if (curTab === 'jellyfin') {
       if (!q) {
-        // Empty search just lands on the Jellyfin home view,
-        // grid as-is (the old showTabHome behavior).
-        navReset(navEntry('jf-home', { desc: jfDesc }), { reset: 'showOnly' });
+        // Empty search returns to library home — shelves back,
+        // current library in the grid — never a silent no-op
+        // that leaves search results (or a detail page) up.
+        if (top && top.view === 'jf-home' && navStack.length === 1 &&
+            top.desc && top.desc.gridMode === 'library') {
+          jfShowShelves(true);
+          window.scrollTo(0, 0); top.scroll = 0;
+          return;
+        }
+        navReset(navEntry('jf-home', { desc: jfPlainDesc(jfLib) }), { reset: 'jfLogo' });
         return;
       }
       var jfEntry = navEntry('jf-home', {
         desc: { gridMode: 'search', query: q, libId: '', libName: '', libType: '' },
       });
       if (top && navKey(top) === navKey(jfEntry) && navStack.length === 1) {
-        jfDoSearch(q); window.scrollTo(0, 0); top.scroll = 0; return;
+        jfDoSearch(q, false, { scroll: true }); top.scroll = 0; return;
       }
       navReset(jfEntry, { reset: 'search' });
       return;
@@ -3030,6 +3139,81 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var s = jfSid();
     return extra + (s ? (extra.indexOf('?') >= 0 ? '&' : '?') + 'jf=' + encodeURIComponent(s) : '');
   }
+  // Central Jellyfin fetch: every session call goes through
+  // here so a dead token (server 401 / session-expired, or
+  // not-configured while we hold a session) flips the ONE
+  // re-auth state exactly once, instead of each surface
+  // inventing its own contradictory error. Resolves the parsed
+  // body (callers check .ok and jfDead); rejects only on
+  // network failure. Connect/disconnect do NOT use this — a
+  // 401 there means wrong password, not a dead session.
+  function jfFetch(url, opts) {
+    return fetch(url, opts).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        if (r.status === 401 || (d && d.error === 'jellyfin-session-expired') ||
+            (d && d.error === 'jellyfin-not-configured' && jfSess)) {
+          jfSessionExpired();
+          return { ok: false, error: 'jellyfin-session-expired' };
+        }
+        return d;
+      });
+    });
+  }
+  function jfSessionExpired() {
+    if (jfDead || !jfSess) return;
+    jfDead = true;
+    jfReauthOpen = false;
+    jfHomeLoaded = false; // sign-in reloads shelves/libraries fresh
+    // Invalidate in-flight surface fetches so a late landing
+    // can't paint stale errors over the re-auth state.
+    jfGridSeq++; jfDetailSeq++; jfShelfSeq++;
+    jfPrefillConnect();
+    $('jfErr').textContent = '';
+    $('jfStatus').textContent = JF_EXPIRED_MSG;
+    jfSyncAccountUI();
+    // Detail/home surfaces give way to the re-auth card. A
+    // watch entry mid-playback keeps playing (its stream may
+    // outlive the token); the card is waiting on Back, and a
+    // stream-info failure transitions immediately (above).
+    var top = navTop();
+    if (top && top.view !== 'jf-watch') navVisibility(top);
+  }
+  // Human sentence for a failed Jellyfin fetch, mirroring the
+  // YouTube listErrorMessage pattern: code in, sentence out,
+  // raw detail never shown.
+  function jfErrorMessage(code, label) {
+    if (code === 'jellyfin-session-expired') return JF_EXPIRED_MSG;
+    if (code === 'jellyfin-not-configured') return 'Sign in to Jellyfin first.';
+    if (code === 'jellyfin-unreachable') return "Couldn't reach your Jellyfin server — check that it's running, then try again.";
+    return label + " couldn't be loaded — try again.";
+  }
+  // Inline section state (shelves, seasons, episodes, similar):
+  // loading, empty and error-with-Retry are distinguishable,
+  // never a silent blank.
+  function jfStateEl(msg, isErr, retryFn) {
+    var d = document.createElement('div');
+    d.className = 'jfstate' + (isErr ? ' err' : '');
+    var t = document.createElement('div');
+    t.textContent = msg;
+    d.appendChild(t);
+    if (retryFn) {
+      var b = document.createElement('button');
+      b.className = 'retrybtn'; b.textContent = 'Retry';
+      b.onclick = retryFn;
+      d.appendChild(b);
+    }
+    return d;
+  }
+  var jfShelfSeq = 0;
+  // Shelves show on library home only: entering search or
+  // tapping a library chip collapses them so the results grid
+  // is what you see, not something below the fold.
+  function jfShowShelves(show) { $('jfShelves').hidden = !show; }
+  function jfSyncLibChips(libId) {
+    $('jfLibChips').querySelectorAll('.chip').forEach(function (c) {
+      c.classList.toggle('active', !!libId && c.dataset.libId === libId);
+    });
+  }
   function jfMetaLine(it) {
     return [it.series ? it.series + (it.season != null ? ' S' + it.season : '') + (it.episode != null ? ' E' + it.episode : '') : null,
       it.year, it.duration ? fmtDur(it.duration) : null,
@@ -3066,15 +3250,35 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     d.appendChild(tt);
     var sub = jfMetaLine(it);
     if (sub) { var ps = document.createElement('div'); ps.className = 'psub'; ps.textContent = sub; d.appendChild(ps); }
+    // No play badge: tapping a poster opens detail, it does
+    // not play — the badge is reserved for instant-play
+    // surfaces so it always means the same thing.
     d.onclick = function () { jfOpenDetail(it.id, it); };
     return d;
   }
+  function jfPlayObj(it, extra) {
+    var play = {
+      provider: 'jellyfin', id: it.id, title: it.title,
+      duration: it.duration || undefined, type: it.type,
+      series: it.series || null, seriesId: it.seriesId || null,
+      season: it.season != null ? it.season : null,
+      episode: it.episode != null ? it.episode : null,
+    };
+    if (extra) Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
+    return play;
+  }
   // Play a Jellyfin item at its resume point when it has one.
   function jfPlayItem(it, extra, navMode) {
+    if (jfDead || !jfSess) {
+      // Play would fail: show the re-auth state instead of
+      // starting a doomed playback.
+      jfSyncAccountUI();
+      var top = navTop();
+      if (top) navVisibility(top);
+      return;
+    }
     var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
-    var play = { provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined };
-    if (extra) Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
-    startPlayback(play, startAt, navMode);
+    startPlayback(jfPlayObj(it, extra), startAt, navMode);
   }
   // Continue Watching / Next Up only. Refreshed every time the
   // Jellyfin home becomes visible again — after playback the
@@ -3082,17 +3286,42 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // you just watched is missing from Continue Watching.
   function jfLoadShelves() {
     var shelves = $('jfShelves');
-    if (!shelves) return;
+    if (!shelves || jfDead || !jfSess) return;
+    var seq = ++jfShelfSeq;
     shelves.innerHTML = '';
-    [['/api/v2/jellyfin/resume', 'Continue watching'], ['/api/v2/jellyfin/nextup', 'Next up']].forEach(function (pair) {
-      fetch(jfQ(pair[0])).then(function (r) { return r.json(); }).then(function (d) {
-        if (!d || !d.ok || !d.items || !d.items.length) return;
-        var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = pair[1];
+    // Each shelf gets its section up front (stable order) with
+    // a loading state, then items, an empty note, or an
+    // error with Retry — never a silent blank.
+    [['/api/v2/jellyfin/resume', 'Continue watching', 'Nothing in progress yet — titles you start will appear here.'],
+     ['/api/v2/jellyfin/nextup', 'Next up', 'Nothing queued up — finish an episode and the next one will appear here.']
+    ].forEach(function (pair) {
+      var section = document.createElement('div');
+      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = pair[1];
+      section.appendChild(h);
+      section.appendChild(jfStateEl('Loading ' + pair[1].toLowerCase() + '…', false));
+      shelves.appendChild(section);
+      jfFetch(jfQ(pair[0])).then(function (d) {
+        if (seq !== jfShelfSeq || jfDead) return;
+        section.innerHTML = '';
+        section.appendChild(h);
+        if (!d || !d.ok) {
+          section.appendChild(jfStateEl(jfErrorMessage(d && d.error, pair[1]), true, function () { jfLoadShelves(); }));
+          return;
+        }
+        if (!d.items || !d.items.length) {
+          section.appendChild(jfStateEl(pair[2], false));
+          return;
+        }
         var row = document.createElement('div'); row.className = 'shelf';
         d.items.forEach(function (it) { row.appendChild(jfPosterCard(it, true)); });
-        shelves.appendChild(h); shelves.appendChild(row);
+        section.appendChild(row);
         navScrollMaybe();
-      }).catch(function () {});
+      }).catch(function () {
+        if (seq !== jfShelfSeq || jfDead) return;
+        section.innerHTML = '';
+        section.appendChild(h);
+        section.appendChild(jfStateEl(jfErrorMessage('jellyfin-unreachable', pair[1]), true, function () { jfLoadShelves(); }));
+      });
     });
   }
   // opts: {libId} selects that library instead of the first
@@ -3100,31 +3329,41 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // search landing while shelves/libraries still populate.
   function jfLoadHome(opts) {
     opts = opts || {};
+    if (!jfSess || jfDead) { jfSyncAccountUI(); return; }
     jfHomeLoaded = true;
     jfSyncAccountUI();
-    // Signed-in account card: same shape as the YouTube signed-in
-    // card (avatar, name, server line, Sign out).
-    $('jfAcctName').textContent = jfSess.userName ? jfSess.userName : 'Jellyfin';
-    $('jfAcctAv').textContent = (jfSess.userName || 'J').charAt(0).toUpperCase();
-    $('jfAcctSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
+    if (!opts.skipGrid) jfShowShelves(true); // library home
     jfLoadShelves();
     var chips = $('jfLibChips');
     chips.innerHTML = '';
-    fetch(jfQ('/api/v2/jellyfin/libraries')).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load libraries — the Jellyfin session may have expired. Disconnect and reconnect.'; return; }
+    jfFetch(jfQ('/api/v2/jellyfin/libraries')).then(function (d) {
+      if (jfDead) return;
+      if (!d || !d.ok) {
+        $('jfStatus').textContent = jfErrorMessage(d && d.error, 'Your libraries');
+        if (!opts.skipGrid) {
+          renderState(jfErrorMessage(d && d.error, 'Your libraries'), true, $('jfGrid'),
+            function () { jfLoadHome(opts); });
+        }
+        return;
+      }
       var selected = d.libraries.filter(function (lib) { return lib.id === opts.libId; })[0] || d.libraries[0];
       d.libraries.forEach(function (lib) {
         var b = document.createElement('button');
-        b.className = 'chip' + (selected && lib.id === selected.id ? ' active' : '');
+        // No library chip is active during search, even if the
+        // libraries land after the search already started.
+        b.className = 'chip' + (jfGridMode !== 'search' && selected && lib.id === selected.id ? ' active' : '');
+        b.dataset.libId = lib.id;
         b.textContent = lib.name;
         b.onclick = function () {
-          chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
-          b.classList.add('active');
           jfLib = lib;
+          // Entering a library: shelves collapse so the grid
+          // is what you see; library home (logo/empty search/
+          // tab) brings them back.
+          jfShowShelves(false);
           jfLoadLibrary(lib);
+          jfScrollToGrid();
           var top = navTop();
           if (top && top.view === 'jf-home') top.scroll = 0;
-          window.scrollTo(0, 0);
         };
         chips.appendChild(b);
       });
@@ -3132,9 +3371,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         jfLib = selected;
         if (!opts.skipGrid) jfLoadLibrary(jfLib);
         else navSyncJfDesc(jfDesc.gridMode === 'search' ? jfDesc : jfPlainDesc(selected));
+      } else {
+        $('jfStatus').textContent = 'No libraries on this server.';
+        if (!opts.skipGrid) renderState('No libraries on this server yet.', false, $('jfGrid'));
       }
-      else $('jfStatus').textContent = 'No libraries on this server.';
-    }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+    }).catch(function () {
+      if (jfDead) return;
+      $('jfStatus').textContent = jfErrorMessage('jellyfin-unreachable', 'Your libraries');
+      if (!opts.skipGrid) {
+        renderState(jfErrorMessage('jellyfin-unreachable', 'Your libraries'), true, $('jfGrid'),
+          function () { jfLoadHome(opts); });
+      }
+    });
   }
   var jfLib = null;
   // What the Jellyfin grid currently shows, so returning from
@@ -3143,17 +3391,26 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var jfGridMode = 'library'; // 'library' | 'search'
   var jfSearchQ = '';
   var jfGridSeq = 0;
+  // Bring the results grid into view (search submit, library
+  // chip): the status line is the top of the results block.
+  function jfScrollToGrid() {
+    var el = $('jfStatus');
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }
   // keep=true is a refresh of the visible list: the old grid stays
   // up until fresh data lands (no blank flash, progress bars just
   // update), and a failed refresh leaves it untouched.
   function jfLoadLibrary(lib, keep) {
+    if (!lib || jfDead) return;
     var grid = $('jfGrid');
     var seq = ++jfGridSeq;
     jfGridMode = 'library';
+    jfSyncLibChips(lib.id);
     navSyncJfDesc(jfPlainDesc(lib));
     if (!keep) {
-      grid.innerHTML = '';
-      $('jfStatus').textContent = lib.name + '…';
+      $('jfStatus').textContent = 'Loading ' + lib.name + '…';
+      renderState('Loading ' + lib.name + '…', false, grid);
     }
     $('jfSortRow').hidden = false;
     // A TV library browses as series, a movie library as movies —
@@ -3162,42 +3419,82 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var sort = $('jfSort').value || 'added';
     var url = '/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id) + '&sort=' + encodeURIComponent(sort) +
       (kind ? '&kind=' + kind : '');
-    fetch(jfQ(url)).then(function (r) { return r.json(); }).then(function (d) {
-      if (seq !== jfGridSeq) return;
-      if (!d || !d.ok) { if (!keep) $('jfStatus').textContent = 'Could not load ' + lib.name + '.'; return; }
+    jfFetch(jfQ(url)).then(function (d) {
+      if (seq !== jfGridSeq || jfDead) return;
+      if (!d || !d.ok) {
+        if (!keep) {
+          $('jfStatus').textContent = jfErrorMessage(d && d.error, lib.name);
+          renderState(jfErrorMessage(d && d.error, lib.name), true, grid,
+            function () { jfLoadLibrary(lib); });
+        }
+        return;
+      }
       $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing in ' + lib.name + ' yet.');
+      if (!d.items.length) {
+        renderState('Nothing in ' + lib.name + ' yet.', false, grid);
+        return;
+      }
       grid.innerHTML = '';
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
       navScrollMaybe();
-    }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+    }).catch(function () {
+      if (seq !== jfGridSeq || jfDead || keep) return;
+      $('jfStatus').textContent = jfErrorMessage('jellyfin-unreachable', lib.name);
+      renderState(jfErrorMessage('jellyfin-unreachable', lib.name), true, grid,
+        function () { jfLoadLibrary(lib); });
+    });
   }
   $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
-  function jfDoSearch(q, keep) {
+  // opts.scroll: a user-submitted search scrolls its results
+  // into view; Back/Forward restores keep their scroll offset.
+  function jfDoSearch(q, keep, opts) {
     q = String(q || '').trim();
-    if (!q) return;
+    if (!q || jfDead) return;
     var grid = $('jfGrid');
     var seq = ++jfGridSeq;
     jfGridMode = 'search';
     jfSearchQ = q;
+    // Results are the point of a search: shelves collapse and
+    // no library chip stays active underneath them.
+    jfShowShelves(false);
+    jfSyncLibChips(null);
     navSyncJfDesc({ gridMode: 'search', query: q, libId: '', libName: '', libType: '' });
     if (!keep) {
-      grid.innerHTML = '';
       $('jfStatus').textContent = 'Searching for "' + q + '"…';
+      renderState('Searching for "' + q + '"…', false, grid);
     }
     $('jfSortRow').hidden = true;
-    fetch(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q))).then(function (r) { return r.json(); }).then(function (d) {
-      if (seq !== jfGridSeq) return;
-      if (!d || !d.ok) { if (!keep) $('jfStatus').textContent = 'Search failed.'; return; }
+    jfFetch(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q))).then(function (d) {
+      if (seq !== jfGridSeq || jfDead) return;
+      if (!d || !d.ok) {
+        if (!keep) {
+          $('jfStatus').textContent = jfErrorMessage(d && d.error, 'Search');
+          renderState(jfErrorMessage(d && d.error, 'Search'), true, grid,
+            function () { jfDoSearch(q); });
+        }
+        return;
+      }
       $('jfStatus').textContent = d.items.length ? (d.items.length + ' result' + (d.items.length === 1 ? '' : 's') + ' for "' + q + '"') : ('Nothing found for "' + q + '".');
-      grid.innerHTML = '';
-      d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
+      if (!d.items.length) {
+        renderState('Nothing found for "' + q + '". Try a different search.', false, grid);
+      } else {
+        grid.innerHTML = '';
+        d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
+      }
+      if (opts && opts.scroll) jfScrollToGrid();
       navScrollMaybe();
-    }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+    }).catch(function () {
+      if (seq !== jfGridSeq || jfDead || keep) return;
+      $('jfStatus').textContent = jfErrorMessage('jellyfin-unreachable', 'Search');
+      renderState(jfErrorMessage('jellyfin-unreachable', 'Search'), true, grid,
+        function () { jfDoSearch(q); });
+    });
   }
   // Back on Jellyfin home after playback: shelves AND the visible
   // grid re-fetch, so progress bars / Resume labels reflect what
   // was just watched (shelves alone used to refresh, leaving the
-  // library grid stale underneath them).
+  // library grid stale underneath them). Shelves visibility is
+  // preserved as left (hidden in search/library-chip mode).
   function jfRefreshHome() {
     jfLoadShelves();
     if (jfGridMode === 'search' && jfSearchQ) jfDoSearch(jfSearchQ, true);
@@ -3205,21 +3502,49 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   // ---- Jellyfin detail page -----------------------------------------
-  // One page per title: hero art, bio, cast, play/resume with the
-  // server's own progress, watched/favourite toggles, audio and
-  // subtitle pickers, seasons + episodes for series, and a
-  // More Like This row. Opened from every Jellyfin card.
+  // One page per title: hero art, Play row directly under it,
+  // bio, cast, watched/favourite toggles, audio and subtitle
+  // pickers, seasons + episodes for series, and a More Like
+  // This row. Opened from every Jellyfin card.
   var jfDetailId = null;
   var jfDetailSeq = 0; // newest detail fetch wins (open vs refresh races)
+  var jfDetailUi = null; // {item, playBtn, primaryBtn} currently rendered
+  var jfSeasonsSeq = 0, jfSimilarSeq = 0;
+  // Next-episode scan per series: {state, ep, kind} where kind
+  // is resume|next|first|restart. Cached so the primary button
+  // labels instantly on a revisit, then refreshes in place.
+  var jfSeriesNext = {}, jfSeriesNextPromises = {};
   function jfImgUrl(id, type, tag, maxW) {
     if (!tag) return '';
     return jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW);
+  }
+  function jfDetailNote(msg, retryFn) {
+    var note = $('jfDetailNote');
+    note.innerHTML = '';
+    if (!msg) return;
+    var t = document.createElement('div');
+    t.textContent = msg;
+    note.appendChild(t);
+    if (retryFn) {
+      var b = document.createElement('button');
+      b.className = 'retrybtn'; b.textContent = 'Retry';
+      b.onclick = retryFn;
+      note.appendChild(b);
+    }
   }
   // navMode 'apply' when Back/Forward/boot renders an existing
   // detail entry; otherwise this pushes a new entry over the
   // origin (shelves/grid, or the previous detail in a
   // More-Like-This / Go-to-Series chain), capturing its scroll.
   function jfOpenDetail(id, card, navMode, keepScroll) {
+    if (jfDead) {
+      // No detail (and no Play) behind a dead session: the
+      // re-auth card is the state, wherever the tap came from.
+      jfSyncAccountUI();
+      var top0 = navTop();
+      if (top0) navVisibility(top0);
+      return;
+    }
     if (navMode !== 'apply') navPush(navEntry('jf-detail', { itemId: id, card: card || null }));
     jfDetailId = id;
     jfDetailDomId = null;
@@ -3236,6 +3561,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('jfDetailOverview').textContent = '';
     $('jfDetailCast').textContent = '';
     $('jfDetailBtns').innerHTML = '';
+    jfDetailNote('');
     $('jfSeriesBox').innerHTML = '';
     $('jfSimilarBox').innerHTML = '';
     $('jfDetailBackdrop').removeAttribute('src');
@@ -3246,6 +3572,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     // stream pickers and favourite state fill in when it returns —
     // jfRenderDetail keys each piece off field presence, so the
     // same renderer serves the card now and the full item later.
+    // The Play row renders first (series: a reserved primary
+    // button that fills in when the next episode is known).
     var rendered = false;
     if (card && card.id === id) { jfRenderDetail(card); rendered = true; }
     // Seasons + similar load in parallel with the detail call, not
@@ -3255,20 +3583,26 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seasonsFired = false;
     if (card && card.type === 'Series') { seasonsFired = true; jfLoadSeasons(id); }
     jfLoadSimilar(id);
-    fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id || seq !== jfDetailSeq) return;
-      if (!d || !d.ok) {
-        // Keep the instant page usable; only the missing parts fail.
-        if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
-        else $('jfDetailTitle').textContent = 'Could not load this title.';
+    jfFetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (d) {
+      if (jfDetailId !== id || seq !== jfDetailSeq || jfDead) return;
+      if (!d || !d.ok || !d.item) {
+        // Name the failure and offer Retry. Never claim Play
+        // still works — with the server unreachable it won't,
+        // and with a dead session we are not on this page.
+        if (!rendered) $('jfDetailTitle').textContent = 'Could not load this title.';
+        else if (!card || card.overview == null) $('jfDetailOverview').textContent = '';
+        jfDetailNote(jfErrorMessage(d && d.error, 'Full details'),
+          function () { jfOpenDetail(id, card, 'apply', true); });
         return;
       }
       jfRenderDetail(d.item);
       if (!seasonsFired && d.item.type === 'Series') jfLoadSeasons(id);
     }).catch(function () {
-      if (jfDetailId !== id || seq !== jfDetailSeq) return;
-      if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
-      else $('jfDetailTitle').textContent = 'Jellyfin unreachable.';
+      if (jfDetailId !== id || seq !== jfDetailSeq || jfDead) return;
+      if (!rendered) $('jfDetailTitle').textContent = 'Could not load this title.';
+      else if (!card || card.overview == null) $('jfDetailOverview').textContent = '';
+      jfDetailNote(jfErrorMessage('jellyfin-unreachable', 'Full details'),
+        function () { jfOpenDetail(id, card, 'apply', true); });
     });
   }
   // Returning to the detail page from playback: the page still
@@ -3277,18 +3611,23 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // were stale. Re-fetch and re-render in place — the existing
   // page is the instant render, so no blank flash; fresh data
   // fills in when it lands. A failed refresh keeps the usable
-  // page as-is rather than blanking it.
+  // page and says so, with Retry.
   function jfRefreshDetail(id) {
-    if (!id) return;
+    if (!id || jfDead) return;
     var seq = ++jfDetailSeq;
     // Preserve a non-default audio pick across the re-render (the
     // subtitle pick re-derives from the remembered language, which
     // playback may have just changed).
     var audioSel = $('jfAudioSel');
     var keepAudio = audioSel ? audioSel.value : null;
-    fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id || seq !== jfDetailSeq) return;
-      if (!d || !d.ok || !d.item) return;
+    jfFetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (d) {
+      if (jfDetailId !== id || seq !== jfDetailSeq || jfDead) return;
+      if (!d || !d.ok || !d.item) {
+        jfDetailNote("Couldn't refresh details — showing what was loaded before.",
+          function () { jfRefreshDetail(id); });
+        return;
+      }
+      jfDetailNote('');
       jfRenderDetail(d.item);
       if (keepAudio != null) {
         var sel = $('jfAudioSel');
@@ -3296,11 +3635,189 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       }
       if (d.item.type === 'Series') jfLoadSeasons(id, true);
       jfLoadSimilar(id);
-    }).catch(function () {});
+    }).catch(function () {
+      if (jfDetailId !== id || seq !== jfDetailSeq || jfDead) return;
+      jfDetailNote("Couldn't refresh details — showing what was loaded before.",
+        function () { jfRefreshDetail(id); });
+    });
   }
   $('jfDetailBack').onclick = function () { navBack(); };
+  function jfResumable(it) {
+    return !!(it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30);
+  }
+  function jfRenderMeta(it) {
+    // Meta comes from library metadata (media files, NFO, TMDB)
+    // — build with textContent, never innerHTML, so a crafted
+    // genre/rating can't run script in this origin.
+    var metaBits = [];
+    function metaText(text, bold) {
+      var el = document.createElement(bold ? 'b' : 'span');
+      el.textContent = text;
+      metaBits.push(el);
+    }
+    if (it.year) metaText(String(it.year), true);
+    if (it.officialRating) metaText(it.officialRating);
+    if (it.rating) {
+      var star = document.createElement('span');
+      star.style.cssText = 'display:inline-flex;align-items:center;gap:4px;vertical-align:-3px';
+      star.innerHTML = ICONS.star.replace('<svg ', '<svg width="15" height="15" ');
+      star.appendChild(document.createTextNode(it.rating.toFixed(1)));
+      metaBits.push(star);
+    }
+    if (it.duration) metaText(fmtDur(it.duration));
+    if (it.genres && it.genres.length) metaText(it.genres.join(' · '));
+    if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) metaText(it.playedPct + '% watched', true);
+    if (it.played) metaText('Watched', true);
+    var metaEl = $('jfDetailMeta');
+    metaEl.textContent = '';
+    metaBits.forEach(function (el, i) {
+      if (i) metaEl.appendChild(document.createTextNode('  ·  '));
+      metaEl.appendChild(el);
+    });
+  }
+  // Series primary button: label/target from the next-episode
+  // scan. Fully watched series get "Play from start · S1 E1"
+  // (rewatch) rather than no primary — the row's job is always
+  // "the obvious next play".
+  function jfSeriesPrimaryLabel(entry) {
+    var ep = entry.ep;
+    var se = (ep.season != null && ep.episode != null) ? 'S' + ep.season + ' E' + ep.episode : ep.title;
+    if (entry.kind === 'resume') return 'Resume ' + se + ' · ' + fmtDur(ep.resumeSec);
+    if (entry.kind === 'next') return 'Play next episode · ' + se;
+    if (entry.kind === 'first') return 'Play ' + se;
+    return 'Play from start · ' + se;
+  }
+  function jfApplySeriesPrimary(btn, seriesId) {
+    var entry = jfSeriesNext[seriesId];
+    btn.disabled = false;
+    if (entry && entry.state === 'ready' && entry.ep) {
+      btn.innerHTML = ICONS.play + ' ';
+      btn.appendChild(document.createTextNode(jfSeriesPrimaryLabel(entry)));
+      btn.onclick = function () {
+        var ep = entry.ep;
+        if (entry.kind === 'restart') ep = Object.assign({}, ep, { resumeSec: 0 });
+        jfPlayItem(ep);
+      };
+    } else if (entry && entry.state === 'error') {
+      btn.textContent = 'Retry finding next episode';
+      btn.onclick = function () { jfFetchSeriesNext(seriesId); };
+    } else if (entry && entry.state === 'empty') {
+      btn.textContent = 'No episodes available';
+      btn.disabled = true;
+      btn.onclick = null;
+    } else {
+      // Reserved from the instant render; fills in when the
+      // episode scan lands, same row, no layout shift.
+      btn.textContent = 'Finding next episode…';
+      btn.disabled = true;
+      btn.onclick = null;
+    }
+  }
+  function jfUpdateSeriesPrimary(seriesId) {
+    if (jfDetailUi && jfDetailUi.item.id === seriesId && jfDetailUi.primaryBtn) {
+      jfApplySeriesPrimary(jfDetailUi.primaryBtn, seriesId);
+    }
+  }
+  // One all-episodes fetch (existing endpoint, no season
+  // filter) answers resume/next/first/fully-watched and which
+  // season to open on. In-flight scans are shared; a cached
+  // answer stays on the button while a refresh re-scans.
+  function jfFetchSeriesNext(seriesId) {
+    if (jfSeriesNextPromises[seriesId]) return jfSeriesNextPromises[seriesId];
+    if (!jfSeriesNext[seriesId]) jfSeriesNext[seriesId] = { state: 'loading', ep: null, kind: null };
+    jfUpdateSeriesPrimary(seriesId);
+    var p = jfFetch(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId)))
+      .then(function (d) {
+        delete jfSeriesNextPromises[seriesId];
+        if (jfDead) return jfSeriesNext[seriesId];
+        if (!d || !d.ok || !Array.isArray(d.episodes)) {
+          if (!jfSeriesNext[seriesId].ep) jfSeriesNext[seriesId] = { state: 'error', ep: null, kind: null };
+          jfUpdateSeriesPrimary(seriesId);
+          return jfSeriesNext[seriesId];
+        }
+        var eps = d.episodes;
+        var entry = null;
+        var resumeEp = eps.filter(function (ep) { return jfResumable(ep); })[0];
+        if (resumeEp) entry = { state: 'ready', ep: resumeEp, kind: 'resume' };
+        else {
+          var nextIdx = -1;
+          for (var i = 0; i < eps.length; i++) if (!eps[i].played) { nextIdx = i; break; }
+          if (nextIdx === 0) entry = { state: 'ready', ep: eps[0], kind: 'first' };
+          else if (nextIdx > 0) entry = { state: 'ready', ep: eps[nextIdx], kind: 'next' };
+          else if (eps.length) entry = { state: 'ready', ep: eps[0], kind: 'restart' };
+          else entry = { state: 'empty', ep: null, kind: null };
+        }
+        jfSeriesNext[seriesId] = entry;
+        jfUpdateSeriesPrimary(seriesId);
+        return entry;
+      }).catch(function () {
+        delete jfSeriesNextPromises[seriesId];
+        if (!jfDead && !jfSeriesNext[seriesId].ep) {
+          jfSeriesNext[seriesId] = { state: 'error', ep: null, kind: null };
+          jfUpdateSeriesPrimary(seriesId);
+        }
+        return jfSeriesNext[seriesId];
+      });
+    jfSeriesNextPromises[seriesId] = p;
+    return p;
+  }
+  // Watched/favourite toggle: optimistic in place (button,
+  // meta line, Play label) with rollback and an error note on
+  // failure. Never re-renders the detail, so audio/subtitle
+  // selections survive — the old mark-watched path rebuilt the
+  // whole page and reset them.
+  function jfToggle(kind, it, btn, renderBtn) {
+    var current = !!it[kind];
+    var next = !current;
+    var prevPct = it.playedPct, prevResume = it.resumeSec;
+    btn.disabled = true;
+    jfDetailNote('');
+    it[kind] = next;
+    if (kind === 'played' && next) { it.playedPct = 100; it.resumeSec = 0; }
+    renderBtn();
+    jfRenderMeta(it);
+    jfUpdatePlayBtn(it);
+    var body = { jf: jfSid(), id: it.id };
+    body[kind] = next;
+    jfFetch('/api/v2/jellyfin/' + kind, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(function (d) {
+      btn.disabled = false;
+      if (jfDead) return; // re-auth state owns the screen now
+      if (d && d.ok) {
+        // A series-level watched change moves the next episode
+        // and every tick: re-scan and refresh the list in place.
+        if (kind === 'played' && it.type === 'Series') jfLoadSeasons(it.id, true);
+        return;
+      }
+      rollback();
+    }).catch(function () {
+      btn.disabled = false;
+      if (!jfDead) rollback();
+    });
+    function rollback() {
+      it[kind] = current;
+      it.playedPct = prevPct; it.resumeSec = prevResume;
+      renderBtn();
+      jfRenderMeta(it);
+      jfUpdatePlayBtn(it);
+      jfDetailNote(kind === 'played'
+        ? "Couldn't update watched state — try again."
+        : "Couldn't update favourite — try again.");
+    }
+  }
+  function jfUpdatePlayBtn(it) {
+    if (!jfDetailUi || jfDetailUi.item.id !== it.id || !jfDetailUi.playBtn) return;
+    jfDetailUi.playBtn.innerHTML = ICONS.play + (jfResumable(it) ? ' Resume ' + fmtDur(it.resumeSec) : ' Play');
+    if (!jfResumable(it)) {
+      var fs = $('jfDetailBtns').querySelector('.jf-fromstart');
+      if (fs) fs.remove();
+    }
+  }
   function jfRenderDetail(it) {
     jfDetailDomId = it.id;
+    jfDetailUi = { item: it, playBtn: null, primaryBtn: null };
     // Keep the stack entry's snapshot current (full item beats
     // the shelf card) so walking back to this detail renders
     // instantly with fresh Resume/watched state.
@@ -3324,34 +3841,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfImgUrl(it.id, 'Primary', it.imageTag, 1280) ||
       jfImgUrl(it.id, 'Thumb', it.thumbTag, 1280);
     if (bdUrl) bd.src = bdUrl; else bd.removeAttribute('src');
-    // Meta + cast come from library metadata (media files, NFO,
-    // TMDB) — build them with textContent, never innerHTML, so a
-    // crafted cast name/genre/rating can't run script in this origin.
-    var metaBits = [];
-    function metaText(text, bold) {
-      var el = document.createElement(bold ? 'b' : 'span');
-      el.textContent = text;
-      metaBits.push(el);
-    }
-    if (it.year) metaText(String(it.year), true);
-    if (it.officialRating) metaText(it.officialRating);
-    if (it.rating) {
-      var star = document.createElement('span');
-      star.style.cssText = 'display:inline-flex;align-items:center;gap:4px;vertical-align:-3px';
-      star.innerHTML = ICONS.star.replace('<svg ', '<svg width="15" height="15" ');
-      star.appendChild(document.createTextNode(it.rating.toFixed(1)));
-      metaBits.push(star);
-    }
-    if (it.duration) metaText(fmtDur(it.duration));
-    if (it.genres && it.genres.length) metaText(it.genres.join(' · '));
-    if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) metaText(it.playedPct + '% watched', true);
-    if (it.played) metaText('Watched', true);
-    var metaEl = $('jfDetailMeta');
-    metaEl.textContent = '';
-    metaBits.forEach(function (el, i) {
-      if (i) metaEl.appendChild(document.createTextNode('  ·  '));
-      metaEl.appendChild(el);
-    });
+    jfRenderMeta(it);
     // Overview is detail-only; until it arrives say so instead of
     // leaving a blank gap (card/stub renders have no overview).
     $('jfDetailOverview').textContent = it.overview != null ? it.overview : 'Loading details…';
@@ -3378,11 +3868,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       castEl.appendChild(castHead);
       castEl.appendChild(castList);
     }
-    // Controls, grouped: play actions, then playback options
-    // (audio / subtitles), then library toggles — one job per row.
-    // Play works before the detail call returns: stream-info is
-    // fetched at play time and the server picks default audio /
-    // subtitles when no index is passed (same as episode rows).
+    // Controls directly under the hero, grouped: primary play
+    // row, then playback options (audio / subtitles), then
+    // library toggles — one job per row, all above overview
+    // and cast. Play works before the detail call returns:
+    // stream-info is fetched at play time and the server picks
+    // default audio / subtitles when no index is passed.
     var btns = $('jfDetailBtns');
     btns.innerHTML = '';
     var playRow = document.createElement('div'); playRow.className = 'row';
@@ -3390,113 +3881,117 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var togRow = document.createElement('div'); togRow.className = 'row toggles';
     var playable = it.type !== 'Series';
     var audioSel = null, subSel = null;
+    function playExtra() {
+      var extra = {};
+      if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
+      if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
+      return extra;
+    }
     if (playable) {
       var playBtn = document.createElement('button');
       playBtn.className = 'bigbtn';
-      var resumable = it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30;
-      playBtn.innerHTML = ICONS.play + (resumable ? ' Resume ' + fmtDur(it.resumeSec) : ' Play');
-      playBtn.onclick = function () {
-        var extra = {};
-        if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
-        if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
-        jfPlayItem(it, extra);
-      };
+      playBtn.innerHTML = ICONS.play + (jfResumable(it) ? ' Resume ' + fmtDur(it.resumeSec) : ' Play');
+      playBtn.onclick = function () { jfPlayItem(it, playExtra()); };
+      jfDetailUi.playBtn = playBtn;
       playRow.appendChild(playBtn);
-      if (resumable) {
+      if (jfResumable(it)) {
         var fromStart = document.createElement('button');
-        fromStart.className = 'btn';
+        fromStart.className = 'btn jf-fromstart';
         fromStart.textContent = 'Play from start';
         fromStart.onclick = function () {
-          var extra = {};
-          if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
-          if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
-          var play = { provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined };
-          Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
-          startPlayback(play, 0);
+          if (jfDead) { jfPlayItem(it, playExtra()); return; } // shows re-auth
+          startPlayback(jfPlayObj(it, playExtra()), 0);
         };
         playRow.appendChild(fromStart);
       }
-      var streams = it.streams || { audio: [], subtitles: [] };
-      if (streams.audio.length > 1) {
-        var al = document.createElement('label'); al.textContent = 'Audio'; optsRow.appendChild(al);
-        audioSel = document.createElement('select');
-        audioSel.id = 'jfAudioSel';
-        streams.audio.forEach(function (a) {
-          var o = document.createElement('option');
-          o.value = a.index; o.textContent = a.title;
-          if (a.isDefault) o.selected = true;
-          audioSel.appendChild(o);
-        });
-        optsRow.appendChild(audioSel);
+      if (it.streams == null) {
+        // Stream pickers are detail-only: reserve their row so
+        // the toggles/overview below don't shift when they land.
+        optsRow.className += ' reserved';
+        optsRow.textContent = 'Loading audio and subtitle options…';
+      } else {
+        var streams = it.streams;
+        if (streams.audio.length > 1) {
+          var al = document.createElement('label'); al.textContent = 'Audio'; optsRow.appendChild(al);
+          audioSel = document.createElement('select');
+          audioSel.id = 'jfAudioSel';
+          streams.audio.forEach(function (a) {
+            var o = document.createElement('option');
+            o.value = a.index; o.textContent = a.title;
+            if (a.isDefault) o.selected = true;
+            audioSel.appendChild(o);
+          });
+          optsRow.appendChild(audioSel);
+        }
+        if (streams.subtitles.length) {
+          var sl = document.createElement('label'); sl.textContent = 'Subtitles'; optsRow.appendChild(sl);
+          subSel = document.createElement('select');
+          subSel.id = 'jfSubSel';
+          var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
+          subSel.appendChild(none);
+          // Preselect the remembered language's track on THIS title,
+          // so the dropdown shows what Play will actually do instead
+          // of reading "Off" while a remembered choice silently
+          // auto-enables at play time. No language match (or a
+          // remembered Off) leaves it on Off — and Play then really
+          // is off, because the pick below is what gets forced.
+          var remembered = ccJfTrackForLang(streams.subtitles.map(function (s) {
+            return { lang: s.lang, name: s.title, jfIndex: s.index };
+          }), ccJfPref());
+          streams.subtitles.forEach(function (s) {
+            var o = document.createElement('option');
+            o.value = s.index; o.textContent = s.title;
+            if (remembered && remembered.jfIndex === s.index) o.selected = true;
+            subSel.appendChild(o);
+          });
+          // Changing the pick is the choice: remember its language
+          // (or Off) right away, so an explicit Off here is not
+          // overridden by the old preference at play time and the
+          // next title's dropdown preselects the same language.
+          subSel.onchange = function () {
+            if (subSel.value === '') { ccSaveJfPref('off'); return; }
+            var picked = streams.subtitles.filter(function (s) { return String(s.index) === subSel.value; })[0];
+            ccSaveJfPref((picked && ccNormLang(picked.lang)) || 'off');
+          };
+          optsRow.appendChild(subSel);
+        }
       }
-      if (streams.subtitles.length) {
-        var sl = document.createElement('label'); sl.textContent = 'Subtitles'; optsRow.appendChild(sl);
-        subSel = document.createElement('select');
-        subSel.id = 'jfSubSel';
-        var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
-        subSel.appendChild(none);
-        // Preselect the remembered language's track on THIS title,
-        // so the dropdown shows what Play will actually do instead
-        // of reading "Off" while a remembered choice silently
-        // auto-enables at play time. No language match (or a
-        // remembered Off) leaves it on Off — and Play then really
-        // is off, because the pick below is what gets forced.
-        var remembered = ccJfTrackForLang(streams.subtitles.map(function (s) {
-          return { lang: s.lang, name: s.title, jfIndex: s.index };
-        }), ccJfPref());
-        streams.subtitles.forEach(function (s) {
-          var o = document.createElement('option');
-          o.value = s.index; o.textContent = s.title;
-          if (remembered && remembered.jfIndex === s.index) o.selected = true;
-          subSel.appendChild(o);
-        });
-        // Changing the pick is the choice: remember its language
-        // (or Off) right away, so an explicit Off here is not
-        // overridden by the old preference at play time and the
-        // next title's dropdown preselects the same language.
-        subSel.onchange = function () {
-          if (subSel.value === '') { ccSaveJfPref('off'); return; }
-          var picked = streams.subtitles.filter(function (s) { return String(s.index) === subSel.value; })[0];
-          ccSaveJfPref((picked && ccNormLang(picked.lang)) || 'off');
-        };
-        optsRow.appendChild(subSel);
-      }
+    } else {
+      // Series: the primary button is the next play (resume /
+      // next episode / from start), reserved now and filled
+      // when the episode scan lands.
+      var primaryBtn = document.createElement('button');
+      primaryBtn.className = 'bigbtn jf-primary';
+      jfDetailUi.primaryBtn = primaryBtn;
+      jfApplySeriesPrimary(primaryBtn, it.id);
+      playRow.appendChild(primaryBtn);
     }
     btns.appendChild(playRow);
-    if (optsRow.children.length) btns.appendChild(optsRow);
+    if (optsRow.children.length || optsRow.textContent) btns.appendChild(optsRow);
     // Watched state is on the card, so its toggle renders instantly;
     // favourite state is detail-only — the button appears when the
-    // detail call returns rather than guessing its state.
+    // detail call returns rather than guessing its state. The
+    // toggles row keeps its height either way (CSS min-height).
     if (it.played != null) {
       var watchedBtn = document.createElement('button');
-      watchedBtn.className = 'btn';
-      watchedBtn.innerHTML = it.played ? ICONS.check + ' Watched' : 'Mark watched';
-      watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
-      watchedBtn.onclick = function () {
-        var next = !it.played;
-        fetch('/api/v2/jellyfin/played', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
-        }).then(function (r) { return r.json(); }).then(function (d) {
-          if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } jfRenderDetail(it); }
-        }).catch(function () {});
+      watchedBtn.className = 'btn jf-watched';
+      var renderWatched = function () {
+        watchedBtn.innerHTML = it.played ? ICONS.check + ' Watched' : 'Mark watched';
+        watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
       };
+      renderWatched();
+      watchedBtn.onclick = function () { jfToggle('played', it, watchedBtn, renderWatched); };
       togRow.appendChild(watchedBtn);
     }
     if (it.favourite != null) {
       var favBtn = document.createElement('button');
-      favBtn.className = 'btn';
-      favBtn.innerHTML = (it.favourite ? ICONS.heartFill : ICONS.heart) + ' Favourite';
-      favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
-      favBtn.onclick = function () {
-        var next = !it.favourite;
-        fetch('/api/v2/jellyfin/favourite', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
-        }).then(function (r) { return r.json(); }).then(function (d) {
-          if (d && d.ok) { it.favourite = next; favBtn.innerHTML = (next ? ICONS.heartFill : ICONS.heart) + ' Favourite'; favBtn.setAttribute('aria-pressed', next ? 'true' : 'false'); }
-        }).catch(function () {});
+      favBtn.className = 'btn jf-favourite';
+      var renderFav = function () {
+        favBtn.innerHTML = (it.favourite ? ICONS.heartFill : ICONS.heart) + ' Favourite';
+        favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
       };
+      renderFav();
+      favBtn.onclick = function () { jfToggle('favourite', it, favBtn, renderFav); };
       togRow.appendChild(favBtn);
     }
     if (it.type === 'Episode' && it.seriesId) {
@@ -3519,43 +4014,80 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     navScrollMaybe();
   }
   function jfLoadSimilar(id) {
-    fetch(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id || !d || !d.ok || !d.items || !d.items.length) return;
-      var box = $('jfSimilarBox');
+    if (jfDead) return;
+    var seq = ++jfSimilarSeq;
+    var box = $('jfSimilarBox');
+    box.innerHTML = '';
+    var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'More like this';
+    box.appendChild(h);
+    box.appendChild(jfStateEl('Loading more like this…', false));
+    jfFetch(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id))).then(function (d) {
+      if (jfDetailId !== id || seq !== jfSimilarSeq || jfDead) return;
       box.innerHTML = '';
-      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'More like this';
+      box.appendChild(h);
+      if (!d || !d.ok) {
+        box.appendChild(jfStateEl(jfErrorMessage(d && d.error, 'More like this'), true,
+          function () { jfLoadSimilar(id); }));
+        return;
+      }
+      if (!d.items || !d.items.length) {
+        box.appendChild(jfStateEl('No similar titles found.', false));
+        return;
+      }
       var row = document.createElement('div'); row.className = 'shelf';
       d.items.forEach(function (sit) { row.appendChild(jfPosterCard(sit, false)); });
-      box.appendChild(h); box.appendChild(row);
+      box.appendChild(row);
       navScrollMaybe();
-    }).catch(function () {});
+    }).catch(function () {
+      if (jfDetailId !== id || seq !== jfSimilarSeq || jfDead) return;
+      box.innerHTML = '';
+      box.appendChild(h);
+      box.appendChild(jfStateEl(jfErrorMessage('jellyfin-unreachable', 'More like this'), true,
+        function () { jfLoadSimilar(id); }));
+    });
   }
   function jfLoadSeasons(id, keepSeason) {
+    if (jfDead) return;
     var box = $('jfSeriesBox');
+    var seq = ++jfSeasonsSeq;
     // A refresh after playback keeps the season the user was
     // browsing (episode ticks update in place) instead of
-    // snapping back to season 1; the old list stays up until the
-    // fresh one lands.
+    // snapping back; the old list stays up until the fresh one
+    // lands. A first open defaults to the season containing
+    // the resume/next episode, not always Season 1.
     var keepId = null;
     if (keepSeason) {
       var active = box.querySelector('.chip.active');
       if (active && active.dataset.seasonId) keepId = active.dataset.seasonId;
     } else {
       box.innerHTML = '';
+      var lh = document.createElement('div'); lh.className = 'shelfhead'; lh.textContent = 'Episodes';
+      box.appendChild(lh);
+      box.appendChild(jfStateEl('Loading episodes…', false));
     }
-    fetch(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
+    var nextPromise = jfFetchSeriesNext(id);
+    jfFetch(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id))).then(function (d) {
+      if (jfDetailId !== id || seq !== jfSeasonsSeq || jfDead) return;
       box.innerHTML = '';
       var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
       box.appendChild(h);
+      if (!d || !d.ok) {
+        box.appendChild(jfStateEl(jfErrorMessage(d && d.error, 'Episodes'), true,
+          function () { jfLoadSeasons(id, keepSeason); }));
+        return;
+      }
+      if (!d.seasons || !d.seasons.length) {
+        box.appendChild(jfStateEl('No seasons found for this series.', false));
+        return;
+      }
       var chips = document.createElement('div'); chips.className = 'chips'; chips.style.padding = '0';
       box.appendChild(chips);
       var list = document.createElement('div'); list.className = 'eplist';
       box.appendChild(list);
-      var start = d.seasons.filter(function (s) { return s.id === keepId; })[0] || d.seasons[0];
+      var chipById = {};
       d.seasons.forEach(function (s) {
         var b = document.createElement('button');
-        b.className = 'chip' + (s.id === start.id ? ' active' : '');
+        b.className = 'chip';
         b.dataset.seasonId = s.id;
         b.textContent = s.title + (s.childCount ? ' (' + s.childCount + ')' : '');
         b.onclick = function () {
@@ -3563,20 +4095,62 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           b.classList.add('active');
           jfLoadEpisodes(id, s.id, list);
         };
+        chipById[s.id] = b;
         chips.appendChild(b);
       });
-      jfLoadEpisodes(id, start.id, list);
+      function startOn(season) {
+        if (jfDetailId !== id || seq !== jfSeasonsSeq || jfDead) return;
+        chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
+        if (chipById[season.id]) chipById[season.id].classList.add('active');
+        jfLoadEpisodes(id, season.id, list);
+        navScrollMaybe();
+      }
+      var kept = d.seasons.filter(function (s) { return s.id === keepId; })[0];
+      if (kept) { startOn(kept); return; }
+      // Wait for the next-episode scan to pick the season,
+      // rather than flashing Season 1 episodes first.
+      list.appendChild(jfStateEl('Finding where you left off…', false));
+      nextPromise.then(function (entry) {
+        var start = null;
+        if (entry && entry.ep) {
+          start = d.seasons.filter(function (s) {
+            return (entry.ep.seasonId && s.id === entry.ep.seasonId) ||
+              (entry.ep.season != null && s.index === entry.ep.season);
+          })[0];
+        }
+        startOn(start || d.seasons[0]);
+      });
       navScrollMaybe();
-    }).catch(function () {});
+    }).catch(function () {
+      if (jfDetailId !== id || seq !== jfSeasonsSeq || jfDead) return;
+      box.innerHTML = '';
+      var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
+      box.appendChild(h);
+      box.appendChild(jfStateEl(jfErrorMessage('jellyfin-unreachable', 'Episodes'), true,
+        function () { jfLoadSeasons(id, keepSeason); }));
+    });
   }
   function jfLoadEpisodes(seriesId, seasonId, list) {
+    if (jfDead) return;
+    // Season switching shows loading, not a silent blank.
     list.innerHTML = '';
+    list.appendChild(jfStateEl('Loading episodes…', false));
     // Sequence guard: rapid season-chip clicks race their fetches;
     // only the latest click's response may render.
     var seq = (list._jfSeq = (list._jfSeq || 0) + 1);
-    fetch(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId) + '&season=' + encodeURIComponent(seasonId)))
-      .then(function (r) { return r.json(); }).then(function (d) {
-        if (jfDetailId !== seriesId || list._jfSeq !== seq || !d || !d.ok) return;
+    jfFetch(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId) + '&season=' + encodeURIComponent(seasonId)))
+      .then(function (d) {
+        if (jfDetailId !== seriesId || list._jfSeq !== seq || jfDead) return;
+        list.innerHTML = '';
+        if (!d || !d.ok) {
+          list.appendChild(jfStateEl(jfErrorMessage(d && d.error, 'Episodes'), true,
+            function () { jfLoadEpisodes(seriesId, seasonId, list); }));
+          return;
+        }
+        if (!d.episodes || !d.episodes.length) {
+          list.appendChild(jfStateEl('No episodes in this season yet.', false));
+          return;
+        }
         d.episodes.forEach(function (ep) {
           var row = document.createElement('div'); row.className = 'eprow';
           var num = document.createElement('div'); num.className = 'enum';
@@ -3585,6 +4159,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           var th = document.createElement('div'); th.className = 'ethumb';
           var tUrl = jfImgUrl(ep.id, 'Primary', ep.imageTag, 400);
           if (tUrl) { var im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = tUrl; th.appendChild(im); }
+          // Instant-play surface: badge on the thumb. The
+          // Details button is the way to the episode page.
+          var badge = document.createElement('span'); badge.className = 'playbadge small';
+          badge.innerHTML = ICONS.play;
+          th.appendChild(badge);
           if (ep.playedPct != null && ep.playedPct > 0 && ep.playedPct < 100) {
             var pb = document.createElement('div'); pb.className = 'progbar';
             var fill = document.createElement('i'); fill.style.width = ep.playedPct + '%';
@@ -3601,11 +4180,25 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           body.appendChild(em);
           row.appendChild(body);
           if (ep.played) { var tick = document.createElement('div'); tick.className = 'tick'; tick.innerHTML = ICONS.check; tick.querySelector('svg').setAttribute('width', '20'); tick.querySelector('svg').setAttribute('height', '20'); row.appendChild(tick); }
+          var detBtn = document.createElement('button');
+          detBtn.className = 'epdetails';
+          detBtn.textContent = 'Details';
+          detBtn.setAttribute('aria-label', 'Details for ' + (ep.title || 'episode'));
+          detBtn.onclick = function (ev) {
+            ev.stopPropagation();
+            jfOpenDetail(ep.id, ep);
+          };
+          row.appendChild(detBtn);
           row.onclick = function () { jfPlayItem(ep); };
           list.appendChild(row);
         });
         navScrollMaybe();
-      }).catch(function () {});
+      }).catch(function () {
+        if (jfDetailId !== seriesId || list._jfSeq !== seq || jfDead) return;
+        list.innerHTML = '';
+        list.appendChild(jfStateEl(jfErrorMessage('jellyfin-unreachable', 'Episodes'), true,
+          function () { jfLoadEpisodes(seriesId, seasonId, list); }));
+      });
   }
   // This browser's own Jellyfin DeviceId, generated once and kept.
   // The server ends a device's earlier tokens on its next sign-in,
@@ -3629,10 +4222,40 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       return id;
     } catch (e) { return ''; }
   }
-  $('jfConnectBtn').onclick = function () {
-    var url = $('jfUrl').value.trim(), user = $('jfUser').value.trim(), pass = $('jfPass').value;
+  // Normalize the typed server address: a scheme-less host
+  // (jellyfin.example.com, 192.168.1.10:8096) gets https:// —
+  // the public-server shape TeslaDrive connects to; a LAN
+  // http:// address can still be typed in full. Returns ''
+  // for an address that cannot be a URL at all, so the error
+  // can name the actual problem.
+  function jfNormalizeUrl(raw) {
+    var url = String(raw || '').trim().replace(/\/+$/, '');
+    if (!url) return '';
+    if (!/^https?:\/\//i.test(url)) {
+      // Another scheme, or a scheme missing its slashes
+      // ("https:", "https:host"), is a typo to name — not a
+      // host to prepend to. Host:port stays scheme-less.
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) return '';
+      if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^[^\/:]+:\d+(\/|$)/.test(url)) return '';
+      url = 'https://' + url;
+    }
+    try {
+      var u = new URL(url);
+      if (!u.hostname) return '';
+    } catch (e) { return ''; }
+    return url;
+  }
+  function jfConnect() {
+    var rawUrl = $('jfUrl').value.trim(), user = $('jfUser').value.trim(), pass = $('jfPass').value;
     $('jfErr').textContent = '';
-    if (!url || !user) { $('jfErr').textContent = 'Server address and username are required.'; return; }
+    if (!rawUrl) { $('jfErr').textContent = 'Enter your Jellyfin server address.'; return; }
+    var url = jfNormalizeUrl(rawUrl);
+    if (!url) {
+      $('jfErr').textContent = "That server address doesn't look valid — use something like https://jellyfin.example.com or http://192.168.1.10:8096.";
+      return;
+    }
+    if (!user) { $('jfErr').textContent = 'Enter your Jellyfin username.'; return; }
+    $('jfUrl').value = url;
     $('jfConnectBtn').disabled = true;
     $('jfConnectBtn').textContent = 'Connecting…';
     fetch('/api/v2/jellyfin/connect', {
@@ -3640,32 +4263,81 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       body: JSON.stringify({ url: url, username: user, password: pass, deviceId: jfBrowserDeviceId() }),
     }).then(function (r) { return r.json(); }).then(function (d) {
       $('jfConnectBtn').disabled = false;
-      $('jfConnectBtn').textContent = 'Connect';
-      if (!d || !d.ok) { $('jfErr').textContent = (d && d.detail) || 'Could not sign in — check the address, username and password.'; return; }
+      if (!d || !d.ok) {
+        $('jfConnectBtn').textContent = jfDead ? 'Sign in again' : 'Connect';
+        $('jfErr').textContent = (d && d.detail) || 'Could not sign in — check the address, username and password.';
+        return;
+      }
       $('jfPass').value = '';
       jfSess = { session: d.session, userName: d.user.name, serverName: d.server.name, url: d.server.url };
-      try { localStorage.setItem('jfSession', JSON.stringify(jfSess)); } catch (e) {}
+      try {
+        localStorage.setItem('jfSession', JSON.stringify(jfSess));
+        // Server + username only, for prefill on re-login.
+        // The password is never stored anywhere.
+        localStorage.setItem('jfLastLogin', JSON.stringify({ url: d.server.url, userName: d.user.name }));
+      } catch (e) {}
+      var wasDead = jfDead;
+      jfDead = false;
+      jfReauthOpen = false;
+      jfDisarmSignOut();
       jfSyncAccountUI();
-      // A deep-linked detail/watch/search that was waiting on
-      // sign-in now renders; otherwise plain library home.
+      // Restore the surface the user was on: a deep-linked or
+      // dead-session detail/watch/search re-renders in place
+      // (the nav stack never moved); library home reloads the
+      // library that was selected, shelves and all.
       var top = navTop();
       if (top && (top.view === 'jf-detail' || top.view === 'jf-watch')) {
         navShow(top, { prev: top, restore: false });
         jfLoadHome();
       } else if (top && top.view === 'jf-home' && top.desc && top.desc.gridMode === 'search') {
+        jfHomeLoaded = false;
         navShow(top, { prev: top, restore: false, reset: 'search' });
+      } else if (wasDead && jfLib) {
+        jfLoadHome({ libId: jfLib.id });
       } else {
         jfLoadHome();
       }
     }).catch(function () {
       $('jfConnectBtn').disabled = false;
-      $('jfConnectBtn').textContent = 'Connect';
+      $('jfConnectBtn').textContent = jfDead ? 'Sign in again' : 'Connect';
       $('jfErr').textContent = 'Could not reach TeslaDrive\'s server.';
     });
+  }
+  $('jfConnectBtn').onclick = jfConnect;
+  // Enter in any connect field submits, like a real form.
+  ['jfUrl', 'jfUser', 'jfPass'].forEach(function (id) {
+    $(id).onkeydown = function (e) { if (e.key === 'Enter') jfConnect(); };
+  });
+  // "Sign in again" reveals the prefilled form and puts the
+  // cursor in the password field — the only thing to type.
+  $('jfSignInAgain').onclick = function () {
+    jfReauthOpen = true;
+    jfPrefillConnect();
+    jfSyncAccountUI();
+    $('jfPass').focus();
   };
+  // Sign out is two taps: the first arms a confirm (with a
+  // Cancel beside it), the second actually signs out. One
+  // stray tap on a car touchscreen used to end the session.
+  var jfSignOutArmTimer = null;
+  function jfDisarmSignOut() {
+    if (jfSignOutArmTimer) { clearTimeout(jfSignOutArmTimer); jfSignOutArmTimer = null; }
+    $('jfSignOut').textContent = 'Sign out';
+    $('jfSignOutCancel').hidden = true;
+  }
+  $('jfSignOutCancel').onclick = jfDisarmSignOut;
   $('jfSignOut').onclick = function () {
+    if ($('jfSignOutCancel').hidden) {
+      $('jfSignOut').textContent = 'Tap again to sign out';
+      $('jfSignOutCancel').hidden = false;
+      jfSignOutArmTimer = setTimeout(jfDisarmSignOut, 6000);
+      return;
+    }
+    jfDisarmSignOut();
     var sid = jfSid();
     jfSess = null;
+    jfDead = false;
+    jfReauthOpen = false;
     try { localStorage.removeItem('jfSession'); } catch (e) {}
     if (sid) fetch('/api/v2/jellyfin/disconnect', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3674,6 +4346,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     jfHomeLoaded = false;
     jfDetailId = null;
     jfDetailDomId = null;
+    jfGridMode = 'library';
+    jfSearchQ = '';
+    jfShowShelves(true);
+    jfPrefillConnect(); // server/username stay for next sign-in
     jfSyncAccountUI();
     var top = navTop();
     if (top && top.view === 'jf-home') {
@@ -3681,15 +4357,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfDesc = top.desc;
       navHistory(top, true);
     }
+    if (top) navVisibility(top);
   };
   // Progress reporting: what makes Continue Watching and watched
   // state true on the Jellyfin server. Called from the player hooks.
+  // Through jfFetch so a token dying mid-playback flips the
+  // re-auth state (waiting on Back) instead of failing silently.
   function jfReport(event) {
     if (!jfPlayCtx) return;
     var pos = (wcActive && wcPlayer) ? wcPlayer.position() : (jfPlayCtx.lastPos || 0);
     jfPlayCtx.lastPos = pos;
     try {
-      fetch('/api/v2/jellyfin/progress', {
+      jfFetch('/api/v2/jellyfin/progress', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: event === 'stop',
         body: JSON.stringify({ jf: jfSid(), itemId: jfPlayCtx.itemId, playSessionId: jfPlayCtx.playSessionId, positionSec: pos, event: event, paused: !!(wcPlayer && wcPlayer.paused) }),
       }).catch(function () {});
@@ -3715,6 +4394,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   };
 
   updateSearchUI();
+  jfPrefillConnect(); // server/username ready if sign-in is needed
   if (/QtCarBrowser|Tesla/i.test(navigator.userAgent)) setStatus('Tesla detected — loading home...');
   // Restore the hash route (refresh/deep link), else the saved
   // tab's home. navBoot also preloads the YouTube grid behind a

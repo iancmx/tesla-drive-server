@@ -1446,6 +1446,12 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
   // GET /api/v2/home?continuation=<token>&chip=<params>
   // First page: signed-in home browse (FEwhat_to_watch). A chip
   // param re-browses the same feed with that chip's params.
+  // Chips contract: `chips` is an authoritative list ONLY on the
+  // plain first page (no chip/continuation) — [] there means "no
+  // server chips, use the keyword fallback". Chip and continuation
+  // pages return chips:null (omitted): the client keeps the bar it
+  // already has instead of rebuilding it from an empty list, which
+  // used to destroy YouTube's real topic chips on the first tap.
   // Fallback chain, first page only: youtubei home -> For You
   // (shared fetchFeed, same yt-dlp logic as /api/feed?kind=foryou)
   // -> trending (the client loads /api/trending; the response says
@@ -1463,7 +1469,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
         console.log('[v2] home continuation items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
         return res.json({
-          ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
+          ok: true, results: parsed.items, chips: null, continuation: parsed.continuation || null,
           source: 'youtubei',
           detail: parsed.items.length ? undefined : 'No more videos in this feed.',
         });
@@ -1478,7 +1484,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
         console.log('[v2] home chipToken items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
         return res.json({
-          ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
+          ok: true, results: parsed.items, chips: null, continuation: parsed.continuation || null,
           source: 'youtubei',
           detail: parsed.items.length ? undefined : 'YouTube returned no videos for this topic right now.',
         });
@@ -1492,7 +1498,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         ' chips=' + parsed.chips.length + ' signedIn=' + signedIn + ' in ' + (Date.now() - t0) + 'ms');
       if (parsed.items.length) {
         return res.json({
-          ok: true, results: parsed.items, chips: chip ? [] : parsed.chips,
+          ok: true, results: parsed.items, chips: chip ? null : parsed.chips,
           continuation: parsed.continuation || null, source: 'youtubei',
         });
       }
@@ -1500,7 +1506,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         // A chip only exists because the signed-in feed served one;
         // an empty chip page is a real empty result, not a fallback.
         return res.json({
-          ok: true, results: [], chips: [], continuation: null, source: 'youtubei',
+          ok: true, results: [], chips: null, continuation: null, source: 'youtubei',
           detail: 'YouTube returned no videos for this topic right now.',
         });
       }

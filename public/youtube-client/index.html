@@ -693,6 +693,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var homeCont = null;
   var homeQuery = '';
   var homeLoading = false;
+  // Which gridSeq the in-flight load-more belongs to. A first-page
+  // load supersedes it and resets homeLoading; the superseded
+  // response must then not clear a NEWER load-more's flag when it
+  // eventually lands, so the reset is keyed by this sequence.
+  var homeLoadingSeq = 0;
   function setMoreUI() {
     var row = $('moreRow');
     if (!homeCont) { row.hidden = true; $('moreError').hidden = true; return; }
@@ -721,9 +726,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     else return; // trending / personal feeds are single batches
     var seq = gridSeq;
     homeLoading = true;
+    homeLoadingSeq = seq;
     setMoreUI();
     fetch(url).then(function (r) { return r.json(); }).then(function (d) {
-      if (seq !== gridSeq) return; // superseded by a newer first page
+      if (seq !== gridSeq) { resetSupersededMore(seq); return; }
       homeLoading = false;
       if (!d.ok) { moreError('Could not load more videos.'); return; }
       homeCont = d.continuation || null;
@@ -731,9 +737,19 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       setStatus((homeKind === 'search' ? 'Search' : 'Home') + ': ' + gridIds.size + ' videos');
       setMoreUI();
     }).catch(function () {
-      if (seq !== gridSeq) return;
+      if (seq !== gridSeq) { resetSupersededMore(seq); return; }
       moreError('Could not load more videos.');
     });
+  }
+  // A load-more superseded by a chip/search/channel tap used to
+  // return early with homeLoading still true: the next list showed
+  // "Loading more…" forever and rejected every later load-more.
+  // Clear the flag here too — but only if this request still owns
+  // it, so a late landing can't cancel a newer load-more's state.
+  function resetSupersededMore(seq) {
+    if (homeLoadingSeq !== seq) return;
+    homeLoading = false;
+    setMoreUI();
   }
   // The sentinel fires loadMore when it scrolls into view; the
   // Load more button is the fallback when it doesn't (or when the
@@ -756,6 +772,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     homeKind = kind || '';
     homeCont = null;
     homeQuery = (extra && extra.query) || '';
+    // Superseding any load-more still in flight: its response will
+    // be dropped by the seq check, so the loading flag (and the
+    // Load-more button / "Loading more…" row) resets here, now.
+    homeLoading = false;
+    homeLoadingSeq = 0;
     setStatus(label + '...');
     renderSkeletons(8);
     setMoreUI();
@@ -778,7 +799,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (d.detail) status += ' — ' + d.detail;
       if (extra && extra.note) status = extra.note + ' ' + status;
       if ((d.results || []).length || d.detail) setStatus(status);
-      if (kind === 'home' && d.chips) buildChipBar(d.chips);
+      // Chips contract: an array is authoritative (the plain home
+      // first page; [] = no server chips, keyword fallback serves).
+      // null/absent means omitted (chip and continuation pages) —
+      // keep the existing bar, real topic chips and all, with the
+      // tapped chip still active.
+      if (kind === 'home' && Array.isArray(d.chips)) buildChipBar(d.chips);
       setMoreUI();
     }).catch(function (e) {
       if (seq !== gridSeq) return;
@@ -815,11 +841,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     return b;
   }
   // Chip bar: 'All' first, then YouTube's chips in order, then
-  // 'Trending' last. With no server chips (signed-out home falls
-  // back to trending, or the feed served none), the fixed keyword
-  // list stands in and its taps keep doing keyword search as
-  // before. Personal chips (class 'personal', added separately
-  // below) survive a rebuild and stay at the end.
+  // 'Trending' last. Called only with an authoritative list (plain
+  // home first page, or null at boot): chip/continuation pages omit
+  // chips and never reach here, so the real bar survives a tap.
+  // With no server chips (signed-out home falls back to trending,
+  // or the feed served none), the fixed keyword list stands in and
+  // its taps keep doing keyword search as before. Personal chips
+  // (class 'personal', added separately below) survive a rebuild
+  // and stay at the end.
   function buildChipBar(serverChips) {
     var wrap = $('chips');
     var personal = [];
@@ -890,10 +919,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (jfDetailId) {
         $('jfView').style.display = 'none';
         $('jfDetail').style.display = 'block';
+        // The detail page still shows the pre-playback capture;
+        // re-fetch so Resume/episode progress are current.
+        jfRefreshDetail(jfDetailId);
       } else {
         $('jfDetail').style.display = 'none';
         $('jfView').style.display = 'block';
-        if (jfSess) jfLoadShelves();
+        if (jfSess) jfRefreshHome();
       }
     } else {
       $('jfView').style.display = 'none';
@@ -936,6 +968,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   function loadChannel(channelId) {
     var seq = ++gridSeq;
+    // Same supersession as firstPage: a load-more in flight is
+    // dropped by the seq bump, so its loading state resets here
+    // instead of greeting the next home list stuck on.
+    homeLoading = false;
+    homeLoadingSeq = 0;
+    setMoreUI();
     var grid = $('channelGrid');
     renderSkeletons(8, grid);
     fetch('/api/channel?id=' + encodeURIComponent(channelId)).then(function (r) { return r.json(); }).then(function (d) {
@@ -1591,7 +1629,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // The server lists caption tracks in stream-info and normalizes the
   // chosen track to plain cues; the client just renders the active cue
   // over the canvas, driven by the player's clock.
-  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null, ccLoading = false;
+  var ccCues = null, ccEnabled = false, ccLastText = null, ccLoadSeq = 0, ccForceKey = null, ccLoading = false, ccFailed = false;
   // Subtitle timing offset (seconds, + = cues shown later).
   // Position is now exact after skips, so any remaining desync
   // is a shifted subtitle stream in the source; every real
@@ -1629,11 +1667,65 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     return (t < c.start + c.dur) ? c : null;
   }
 
+  // Remembered caption choice. YouTube: the track key itself
+  // (lang|manual/auto) in teslaCC — language-scoped by construction.
+  // Jellyfin used to share that key as 'jf<index>', so the next
+  // title auto-enabled whatever language happened to sit at that
+  // stream index. Jellyfin now remembers the LANGUAGE in its own
+  // key (teslaCCJf) and matches by language on the next title; no
+  // language match means no auto-enable, never a different language
+  // by index. A legacy 'jf<index>' value in teslaCC matches no
+  // YouTube track and is ignored for Jellyfin (its language is
+  // unknowable), so it simply stops auto-enabling anything.
   function ccPref() {
     try { return localStorage.getItem('teslaCC') || ''; } catch (e) { return ''; }
   }
   function ccSavePref(v) {
     try { if (v) localStorage.setItem('teslaCC', v); else localStorage.removeItem('teslaCC'); } catch (e) {}
+  }
+  function ccJfPref() {
+    try { return localStorage.getItem('teslaCCJf') || ''; } catch (e) { return ''; }
+  }
+  function ccSaveJfPref(v) {
+    try { if (v) localStorage.setItem('teslaCCJf', v); else localStorage.removeItem('teslaCCJf'); } catch (e) {}
+  }
+  // Canonical language for matching: Jellyfin reports ISO 639-2,
+  // but bibliographic variants (fre/ger/chi/…) show up in the wild
+  // for the same language as fra/deu/zho. '' = unknown language
+  // (including the 'track<index>' placeholder the Jellyfin caption
+  // mapping synthesizes) — unknown never matches and is never
+  // stored, or it would be the index bug again in a trench coat.
+  function ccNormLang(lang) {
+    var l = String(lang || '').trim().toLowerCase();
+    if (!l || /^track\d+$/.test(l)) return '';
+    var biblio = { fre: 'fra', ger: 'deu', chi: 'zho', dut: 'nld', per: 'fas', cze: 'ces', slo: 'slk', rum: 'ron', baq: 'eus', geo: 'kat', arm: 'hye', mac: 'mkd', bur: 'mya', ice: 'isl', alb: 'sqi', wel: 'cym', may: 'msa' };
+    return biblio[l] || l;
+  }
+  // The Jellyfin track to auto-enable for a remembered language, or
+  // null. Prefer a full track over a forced/signs-only one when a
+  // title carries both in the same language.
+  function ccJfTrackForLang(tracks, lang) {
+    var want = ccNormLang(lang);
+    if (!want || want === 'off') return null;
+    var matches = tracks.filter(function (tr) { return ccNormLang(tr.lang) === want; });
+    if (!matches.length) return null;
+    return matches.filter(function (tr) { return !/forced/i.test(tr.name || ''); })[0] || matches[0];
+  }
+  // Save a watch-view choice against the right preference: a
+  // Jellyfin track stores its language (unknown language stores
+  // 'off' — auto-enabling some other language next title would be
+  // worse than none), a YouTube track stores its key as before.
+  function ccSaveTrackPref(tr) {
+    if (tr && tr.jfIndex != null) {
+      ccSaveJfPref(ccNormLang(tr.lang) || 'off');
+      if (ccPref().indexOf('jf') === 0) ccSavePref('');
+    } else if (tr) {
+      ccSavePref(ccTrackKey(tr));
+    }
+  }
+  function ccSaveOffPref() {
+    if (cur && cur.provider === 'jellyfin') ccSaveJfPref('off');
+    else ccSavePref('off');
   }
   function ccTrackKey(tr) { return tr.key || (tr.lang + '|' + (tr.auto ? 'auto' : 'manual')); }
 
@@ -1641,9 +1733,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     ccLoadOffset();
     var tracks = (info && info.captions) || [];
     var btn = $('btnCC'), sel = $('ccLang');
-    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false;
+    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false; ccFailed = false;
     btn.setAttribute('aria-pressed', 'false');
-    if (!tracks.length) { btn.disabled = true; sel.hidden = true; sel.innerHTML = ''; updateCcOverlay(); return; }
+    if (!tracks.length) { btn.disabled = true; sel.hidden = true; sel.innerHTML = ''; ccRenderOffset(); updateCcOverlay(); return; }
     btn.disabled = false;
     sel.innerHTML = '';
     tracks.forEach(function (tr) {
@@ -1666,19 +1758,24 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       sel.hidden = false;
       loadCues(forced);
     } else {
-      // Restore the remembered choice when this video has that track.
-      var pref = ccPref();
-      if (pref && pref !== 'off') {
-        var want = tracks.filter(function (tr) { return ccTrackKey(tr) === pref; })[0];
-        if (want) {
-          sel.value = pref;
-          ccEnabled = true;
-          btn.setAttribute('aria-pressed', 'true');
-          sel.hidden = false;
-          loadCues(want);
-        }
+      // Restore the remembered choice when this title has it:
+      // Jellyfin by language, YouTube by track key.
+      var isJf = tracks[0].jfIndex != null;
+      var want = isJf ? ccJfTrackForLang(tracks, ccJfPref())
+        : tracks.filter(function (tr) { return ccTrackKey(tr) === ccPref(); })[0];
+      if (want) {
+        sel.value = ccTrackKey(want);
+        ccEnabled = true;
+        btn.setAttribute('aria-pressed', 'true');
+        sel.hidden = false;
+        loadCues(want);
       }
     }
+    // ccLoadOffset rendered the offset controls before ccEnabled
+    // was decided above, so auto-enabled CC hid the ±0.5s controls
+    // until toggled off/on. Re-render now that the state is final:
+    // they show whenever CC is on.
+    ccRenderOffset();
     updateCcOverlay();
   }
 
@@ -1686,23 +1783,29 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seq = ++ccLoadSeq;
     ccCues = null;
     ccLoading = false;
+    ccFailed = false;
     // Embedded Jellyfin subtitles can take ~a minute to extract
     // on first selection; say so instead of showing nothing.
     // Delayed so fast (YouTube/cached) loads don't flash it.
     setTimeout(function () {
-      if (seq !== ccLoadSeq || ccCues) return;
+      if (seq !== ccLoadSeq || ccCues || ccFailed) return;
       ccLoading = true;
       updateCcOverlay();
     }, 800);
     fetch(track.url).then(function (r) { return r.json(); }).then(function (data) {
       if (seq !== ccLoadSeq) return;
       ccLoading = false;
-      ccCues = (data && data.ok && data.cues) || null;
+      // A failed cue load used to clear the overlay silently while
+      // CC still looked on. Record it; the overlay says so and
+      // names the retry (toggle CC, or pick the track again).
+      if (data && data.ok && data.cues) ccCues = data.cues;
+      else { ccCues = null; ccFailed = true; }
       updateCcOverlay();
     }).catch(function () {
       if (seq !== ccLoadSeq) return;
       ccLoading = false;
       ccCues = null;
+      ccFailed = true;
       updateCcOverlay();
     });
   }
@@ -1711,7 +1814,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var ov = $('ccOverlay');
     if (!ov) return;
     var text = '';
-    if (ccEnabled && ccLoading && !ccCues) text = 'Loading subtitles…';
+    if (ccEnabled && ccFailed && !ccCues) text = 'Subtitles failed to load — turn CC off and on to retry.';
+    else if (ccEnabled && ccLoading && !ccCues) text = 'Loading subtitles…';
     else if (ccEnabled && ccCues && wcPlayer) {
       var c = cueAt(ccCues, wcPlayer.position() - ccOffsetSec);
       if (c) text = c.text;
@@ -1724,7 +1828,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
   function resetCaptions() {
     ccLoadSeq++;
-    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false;
+    ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false; ccFailed = false;
     var ov = $('ccOverlay');
     if (ov) { ov.hidden = true; ov.textContent = ''; }
     var btn = $('btnCC'), sel = $('ccLang');
@@ -1745,10 +1849,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (ccEnabled) {
       var sel = $('ccLang');
       var tr = (wcInfo && wcInfo.captions || []).filter(function (t) { return ccTrackKey(t) === sel.value; })[0];
-      ccSavePref(sel.value);
+      ccSaveTrackPref(tr);
       if (tr) loadCues(tr);
     } else {
-      ccSavePref('off');
+      ccSaveOffPref();
     }
     updateCcOverlay();
   };
@@ -1756,7 +1860,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!ccEnabled) return;
     var sel = $('ccLang');
     var tr = (wcInfo && wcInfo.captions || []).filter(function (t) { return ccTrackKey(t) === sel.value; })[0];
-    ccSavePref(sel.value);
+    ccSaveTrackPref(tr);
     if (tr) loadCues(tr);
   };
 
@@ -2250,10 +2354,23 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
   var jfLib = null;
-  function jfLoadLibrary(lib) {
+  // What the Jellyfin grid currently shows, so returning from
+  // playback refreshes the same list (library or search results)
+  // instead of clobbering search results with the library.
+  var jfGridMode = 'library'; // 'library' | 'search'
+  var jfSearchQ = '';
+  var jfGridSeq = 0;
+  // keep=true is a refresh of the visible list: the old grid stays
+  // up until fresh data lands (no blank flash, progress bars just
+  // update), and a failed refresh leaves it untouched.
+  function jfLoadLibrary(lib, keep) {
     var grid = $('jfGrid');
-    grid.innerHTML = '';
-    $('jfStatus').textContent = lib.name + '…';
+    var seq = ++jfGridSeq;
+    jfGridMode = 'library';
+    if (!keep) {
+      grid.innerHTML = '';
+      $('jfStatus').textContent = lib.name + '…';
+    }
     $('jfSortRow').hidden = false;
     // A TV library browses as series, a movie library as movies —
     // the shapes real clients open with.
@@ -2262,24 +2379,42 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var url = '/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id) + '&sort=' + encodeURIComponent(sort) +
       (kind ? '&kind=' + kind : '');
     fetch(jfQ(url)).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load ' + lib.name + '.'; return; }
+      if (seq !== jfGridSeq) return;
+      if (!d || !d.ok) { if (!keep) $('jfStatus').textContent = 'Could not load ' + lib.name + '.'; return; }
       $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing in ' + lib.name + ' yet.');
+      grid.innerHTML = '';
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
-    }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+    }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
   $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
-  function jfDoSearch(q) {
+  function jfDoSearch(q, keep) {
     q = String(q || '').trim();
     if (!q) return;
     var grid = $('jfGrid');
-    grid.innerHTML = '';
+    var seq = ++jfGridSeq;
+    jfGridMode = 'search';
+    jfSearchQ = q;
+    if (!keep) {
+      grid.innerHTML = '';
+      $('jfStatus').textContent = 'Searching for "' + q + '"…';
+    }
     $('jfSortRow').hidden = true;
-    $('jfStatus').textContent = 'Searching for "' + q + '"…';
     fetch(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q))).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d || !d.ok) { $('jfStatus').textContent = 'Search failed.'; return; }
+      if (seq !== jfGridSeq) return;
+      if (!d || !d.ok) { if (!keep) $('jfStatus').textContent = 'Search failed.'; return; }
       $('jfStatus').textContent = d.items.length ? (d.items.length + ' result' + (d.items.length === 1 ? '' : 's') + ' for "' + q + '"') : ('Nothing found for "' + q + '".');
+      grid.innerHTML = '';
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
-    }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+    }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
+  }
+  // Back on Jellyfin home after playback: shelves AND the visible
+  // grid re-fetch, so progress bars / Resume labels reflect what
+  // was just watched (shelves alone used to refresh, leaving the
+  // library grid stale underneath them).
+  function jfRefreshHome() {
+    jfLoadShelves();
+    if (jfGridMode === 'search' && jfSearchQ) jfDoSearch(jfSearchQ, true);
+    else if (jfLib) jfLoadLibrary(jfLib, true);
   }
 
   // ---- Jellyfin detail page -----------------------------------------
@@ -2288,12 +2423,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // subtitle pickers, seasons + episodes for series, and a
   // More Like This row. Opened from every Jellyfin card.
   var jfDetailId = null;
+  var jfDetailSeq = 0; // newest detail fetch wins (open vs refresh races)
   function jfImgUrl(id, type, tag, maxW) {
     if (!tag) return '';
     return jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW);
   }
   function jfOpenDetail(id, card) {
     jfDetailId = id;
+    var seq = ++jfDetailSeq;
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'block';
     $('jfDetailTitle').textContent = 'Loading…';
@@ -2322,7 +2459,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (card && card.type === 'Series') { seasonsFired = true; jfLoadSeasons(id); }
     jfLoadSimilar(id);
     fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id) return;
+      if (jfDetailId !== id || seq !== jfDetailSeq) return;
       if (!d || !d.ok) {
         // Keep the instant page usable; only the missing parts fail.
         if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
@@ -2332,15 +2469,43 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfRenderDetail(d.item);
       if (!seasonsFired && d.item.type === 'Series') jfLoadSeasons(id);
     }).catch(function () {
-      if (jfDetailId !== id) return;
+      if (jfDetailId !== id || seq !== jfDetailSeq) return;
       if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
       else $('jfDetailTitle').textContent = 'Jellyfin unreachable.';
     });
+  }
+  // Returning to the detail page from playback: the page still
+  // shows the item as captured before Play, so Resume offered the
+  // old position (replaying rewound) and episode ticks/progress
+  // were stale. Re-fetch and re-render in place — the existing
+  // page is the instant render, so no blank flash; fresh data
+  // fills in when it lands. A failed refresh keeps the usable
+  // page as-is rather than blanking it.
+  function jfRefreshDetail(id) {
+    if (!id) return;
+    var seq = ++jfDetailSeq;
+    // Preserve a non-default audio pick across the re-render (the
+    // subtitle pick re-derives from the remembered language, which
+    // playback may have just changed).
+    var audioSel = $('jfAudioSel');
+    var keepAudio = audioSel ? audioSel.value : null;
+    fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== id || seq !== jfDetailSeq) return;
+      if (!d || !d.ok || !d.item) return;
+      jfRenderDetail(d.item);
+      if (keepAudio != null) {
+        var sel = $('jfAudioSel');
+        if (sel && Array.prototype.some.call(sel.options, function (o) { return o.value === keepAudio; })) sel.value = keepAudio;
+      }
+      if (d.item.type === 'Series') jfLoadSeasons(id, true);
+      jfLoadSimilar(id);
+    }).catch(function () {});
   }
   $('jfDetailBack').onclick = function () {
     jfDetailId = null;
     $('jfDetail').style.display = 'none';
     $('jfView').style.display = 'block';
+    if (jfSess) jfRefreshHome();
   };
   function jfRenderDetail(it) {
     $('jfDetailTitle').textContent = it.title;
@@ -2453,6 +2618,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (streams.audio.length > 1) {
         var al = document.createElement('label'); al.textContent = 'Audio'; optsRow.appendChild(al);
         audioSel = document.createElement('select');
+        audioSel.id = 'jfAudioSel';
         streams.audio.forEach(function (a) {
           var o = document.createElement('option');
           o.value = a.index; o.textContent = a.title;
@@ -2464,13 +2630,33 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (streams.subtitles.length) {
         var sl = document.createElement('label'); sl.textContent = 'Subtitles'; optsRow.appendChild(sl);
         subSel = document.createElement('select');
+        subSel.id = 'jfSubSel';
         var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
         subSel.appendChild(none);
+        // Preselect the remembered language's track on THIS title,
+        // so the dropdown shows what Play will actually do instead
+        // of reading "Off" while a remembered choice silently
+        // auto-enables at play time. No language match (or a
+        // remembered Off) leaves it on Off — and Play then really
+        // is off, because the pick below is what gets forced.
+        var remembered = ccJfTrackForLang(streams.subtitles.map(function (s) {
+          return { lang: s.lang, name: s.title, jfIndex: s.index };
+        }), ccJfPref());
         streams.subtitles.forEach(function (s) {
           var o = document.createElement('option');
           o.value = s.index; o.textContent = s.title;
+          if (remembered && remembered.jfIndex === s.index) o.selected = true;
           subSel.appendChild(o);
         });
+        // Changing the pick is the choice: remember its language
+        // (or Off) right away, so an explicit Off here is not
+        // overridden by the old preference at play time and the
+        // next title's dropdown preselects the same language.
+        subSel.onchange = function () {
+          if (subSel.value === '') { ccSaveJfPref('off'); return; }
+          var picked = streams.subtitles.filter(function (s) { return String(s.index) === subSel.value; })[0];
+          ccSaveJfPref((picked && ccNormLang(picked.lang)) || 'off');
+        };
         optsRow.appendChild(subSel);
       }
     }
@@ -2540,20 +2726,33 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       box.appendChild(h); box.appendChild(row);
     }).catch(function () {});
   }
-  function jfLoadSeasons(id) {
+  function jfLoadSeasons(id, keepSeason) {
     var box = $('jfSeriesBox');
-    box.innerHTML = '';
+    // A refresh after playback keeps the season the user was
+    // browsing (episode ticks update in place) instead of
+    // snapping back to season 1; the old list stays up until the
+    // fresh one lands.
+    var keepId = null;
+    if (keepSeason) {
+      var active = box.querySelector('.chip.active');
+      if (active && active.dataset.seasonId) keepId = active.dataset.seasonId;
+    } else {
+      box.innerHTML = '';
+    }
     fetch(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
       if (jfDetailId !== id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
+      box.innerHTML = '';
       var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
       box.appendChild(h);
       var chips = document.createElement('div'); chips.className = 'chips'; chips.style.padding = '0';
       box.appendChild(chips);
       var list = document.createElement('div'); list.className = 'eplist';
       box.appendChild(list);
-      d.seasons.forEach(function (s, i) {
+      var start = d.seasons.filter(function (s) { return s.id === keepId; })[0] || d.seasons[0];
+      d.seasons.forEach(function (s) {
         var b = document.createElement('button');
-        b.className = 'chip' + (i === 0 ? ' active' : '');
+        b.className = 'chip' + (s.id === start.id ? ' active' : '');
+        b.dataset.seasonId = s.id;
         b.textContent = s.title + (s.childCount ? ' (' + s.childCount + ')' : '');
         b.onclick = function () {
           chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
@@ -2562,7 +2761,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         };
         chips.appendChild(b);
       });
-      jfLoadEpisodes(id, d.seasons[0].id, list);
+      jfLoadEpisodes(id, start.id, list);
     }).catch(function () {});
   }
   function jfLoadEpisodes(seriesId, seasonId, list) {

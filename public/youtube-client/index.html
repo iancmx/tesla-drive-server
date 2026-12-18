@@ -33,10 +33,22 @@ body{font-family:Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);
 button{font-family:inherit;color:var(--text);background:none;border:none;cursor:pointer}
 button:active{opacity:.65}
 button:disabled{opacity:.45;cursor:default}
+/* One button language: every .btn (watch controls, Jellyfin
+   Play-from-start / watched / favourite / Go-to-series, Load
+   more, description toggle) shares this base — surface fill,
+   full border, pill, 56px target. Pressed toggles (CC, mute,
+   watched, favourite) take the tab accent fill, so CC is
+   purple on Jellyfin and red on YouTube, never always-red.
+   .btn-primary is the filled accent variant; .btn-minor the
+   quiet one. Context rules below only size/position. */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:600;min-height:56px;color:var(--text)}
+.btn svg{width:18px;height:18px;fill:currentColor;flex:none}
+.btn[aria-pressed="true"]{background:var(--accent-fill);color:#fff;border-color:transparent}
+.btn-primary{background:var(--accent-fill);color:#fff;border-color:transparent}
 
 /* ---- header ---- */
 header{position:sticky;top:0;z-index:50;background:var(--bg);display:flex;align-items:center;gap:20px;padding:10px 20px;border-bottom:1px solid var(--line)}
-.logo{display:flex;align-items:center;gap:8px;flex:none;cursor:pointer;min-height:56px}
+.logo{display:flex;align-items:center;gap:8px;flex:none;cursor:pointer;min-height:56px;min-width:56px;padding:6px 8px;border-radius:12px;text-align:left}
 .logo img{width:36px;height:36px;border-radius:10px;flex:none}
 .logo .wordmark{font-size:20px;font-weight:700;letter-spacing:-.6px;white-space:nowrap}
 .searchwrap{flex:1;display:flex;justify-content:center}
@@ -62,9 +74,14 @@ select{background:var(--surface);color:var(--text);border:1px solid var(--line);
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:none;background:var(--chip);border-radius:10px;padding:12px 18px;font-size:16px;font-weight:500;min-height:56px;white-space:nowrap}
 .chip:active{background:var(--chip-hover)}
-.chip.active{background:#f1f1f1;color:#0f0f0f}
-.chip.active.personal{background:var(--accent-fill);color:#fff;box-shadow:none}
-.chip.personal{box-shadow:inset 0 0 0 1px var(--red)}
+/* One chip active language everywhere (topic, personal,
+   library, season, chapter): accent fill, white text. The
+   accent token already switches red/purple per tab, and
+   personal chips keep their ID-based active state — only the
+   paint is unified. Inactive personal chips keep an accent
+   ring so they still read as "yours" before selection. */
+.chip.active{background:var(--accent-fill);color:#fff;box-shadow:none}
+.chip.personal:not(.active){box-shadow:inset 0 0 0 1px var(--accent)}
 
 /* ---- home grid ---- */
 main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
@@ -77,23 +94,44 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 #jfMoreRow[hidden]{display:none}
 #moreRow .state{padding:12px 16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:30px 16px}
-.card{cursor:pointer}
+.card{cursor:pointer;border-radius:12px}
+.card:focus-visible,.pcard:focus-visible,.eprow:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .card:active{transform:scale(.985)}
 .thumbwrap{position:relative;border-radius:12px;overflow:hidden;background:var(--surface-2);aspect-ratio:16/9}
 .thumbwrap img{width:100%;height:100%;display:block;object-fit:cover}
-.durbadge{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.85);color:#fff;font-size:12.5px;font-weight:500;padding:2px 5px;border-radius:4px}
+.durbadge{z-index:2;position:absolute;right:8px;bottom:10px;background:rgba(0,0,0,.85);color:#fff;font-size:15px;font-weight:600;padding:3px 8px;border-radius:6px;font-variant-numeric:tabular-nums}
 /* Play badge = tapping plays immediately (YouTube cards, episode
    rows). Jellyfin poster cards open a detail page instead and
    deliberately carry no badge, so the badge always means Play. */
-.playbadge{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:56px;height:56px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;pointer-events:none}
+.playbadge{z-index:2;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:56px;height:56px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;pointer-events:none}
 .playbadge svg{width:26px;height:26px;fill:#fff;margin-left:3px}
 .playbadge.small{width:44px;height:44px}
 .playbadge.small svg{width:20px;height:20px}
-.cardmeta{display:flex;gap:12px;margin-top:12px}
-.avatar{width:36px;height:36px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:15px;color:#fff}
-.cardtext{min-width:0}
+.cardmeta{display:flex;gap:12px;margin-top:12px;align-items:flex-start}
+.avatar{width:56px;height:56px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:19px;color:#fff;padding:0}
+.cardtext{min-width:0;flex:1}
 .cardtitle{font-size:17px;font-weight:500;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.cardsub{color:var(--sub);font-size:14px;margin-top:3px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cardsub{color:var(--sub);font-size:15px;margin-top:3px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Channel name is its own >=56px target beside the whole-card
+   Play target: a real button, so a channel tap can never fall
+   through to Play. */
+button.cardsub.link{display:flex;align-items:center;min-height:56px;min-width:56px;max-width:100%;padding:6px 8px 6px 0;text-align:left}
+button.cardsub.link span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Missing/broken art: styled title placeholder behind the img
+   (revealed when the img errors away, or alone when there is
+   no art tag at all) — never a blank rectangle. */
+.thumbwrap img,.pcard .part img,.eprow .ethumb img{position:relative;z-index:1}
+.artplaceholder{position:absolute;inset:0;z-index:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:18px;background:var(--surface-2);color:var(--text);font-size:17px;font-weight:600;line-height:1.35}
+.artplaceholder span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+/* State badges on the art itself: watched tick / favourite
+   heart top-left, Resume bottom-left above the progress bar —
+   never last in a truncating sub-line. */
+.artbadges{position:absolute;left:8px;top:8px;display:flex;gap:6px;pointer-events:none;z-index:2}
+.artbadge{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:36px;height:36px;padding:0 9px;border-radius:999px;background:rgba(0,0,0,.78);color:#fff;font-size:15px;font-weight:600}
+.artbadge svg{width:19px;height:19px;fill:currentColor;flex:none}
+.artbadge.watched svg{fill:#69d58a}
+.artbadge.favourite svg{fill:#ff8a80}
+.artbadge.resume{position:absolute;left:8px;bottom:10px;font-variant-numeric:tabular-nums;pointer-events:none;z-index:2}
 .state{grid-column:1/-1;text-align:center;color:var(--sub);font-size:16px;padding:46px 16px;line-height:1.5}
 .state.err{color:#ff7b7b}
 .skel .thumbwrap,.skel .skline{background:var(--surface);animation:pulse 1.3s ease-in-out infinite}
@@ -108,12 +146,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .chanmeta{color:var(--sub);font-size:15px;line-height:1.5;margin:0 0 18px;max-width:860px}
 .chanmeta:empty{display:none}
 .chandesc{margin-top:6px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.chanhead .avatar{width:52px;height:52px;font-size:22px}
+.chanhead .avatar{width:56px;height:56px;font-size:22px}
 .chantitle{font-size:24px;font-weight:700;line-height:1.25}
 .cardsub.link,.avatar.link{cursor:pointer}
-.cardsub.link:hover{color:#fff;text-decoration:underline}
+button.cardsub.link:hover{color:#fff;text-decoration:underline}
+.watchchannel{display:inline-flex;align-items:center;min-height:56px;min-width:56px;padding:6px 10px 6px 0;text-align:left;border-radius:12px}
 .watchchannel.link{cursor:pointer}
 .watchchannel.link:hover{color:#fff;text-decoration:underline}
+.watchchannel:disabled{opacity:1;cursor:default}
 .backbtn{display:inline-flex;align-items:center;gap:8px;background:var(--chip);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px;margin-bottom:14px}
 .backbtn svg{width:18px;height:18px;fill:currentColor;flex:none}
 .backbtn[hidden]{display:none}
@@ -146,13 +186,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 #btnPlayRetry{background:var(--accent-fill);color:#fff}
 #btnPlayBack{background:var(--surface-2);border:1px solid var(--line);color:var(--text)}
 .state .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:16px;color:var(--text)}
-.watchctl .btn[aria-pressed="true"]{background:var(--accent-yt-fill);color:#fff;border-color:transparent}
 .watchtitle{font-size:22px;font-weight:700;line-height:1.3;margin-top:18px}
 .watchtitlerow{display:flex;align-items:center;gap:12px}
 .watchtitlerow .watchtitle{flex:1;min-width:0}
 .livebadge{flex:none;background:var(--accent-yt);color:#fff;font-weight:700;font-size:15px;letter-spacing:.05em;padding:7px 13px;border-radius:999px;white-space:nowrap}
 .livebadge::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#fff;margin-right:7px;vertical-align:1px}
-.watchchannel{color:var(--sub);font-size:15px;margin-top:5px}
+.watchchannel{color:var(--sub);font-size:15px;margin-top:5px;font-weight:500}
 /* Compact control cluster directly under the canvas, above
    title/details: every transport control is reachable without
    scrolling past them. */
@@ -183,10 +222,9 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .resumechip[hidden]{display:none}
 .resumechip button{background:var(--accent-fill);color:#fff;border-radius:999px;padding:10px 22px;font-size:15px;font-weight:700;min-height:56px}
 .watchctl .row .sp{flex:1}
-.watchctl .btn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px;display:inline-flex;align-items:center;gap:8px}
-.watchctl .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
-.watchctl .btn-primary{background:var(--accent-fill);color:#fff;font-weight:600;padding:12px 30px;min-height:56px;font-size:16px}
-.btn-minor{background:transparent;color:var(--sub);border:1px solid #444;padding:8px 14px;font-size:14.5px;min-height:56px}
+.watchctl .btn{font-weight:500}
+.watchctl .btn-primary{font-weight:600;padding:12px 30px;font-size:16px}
+.btn-minor{background:transparent;color:var(--sub)}
 .bufbar{position:relative;height:4px;background:#26262c;border-radius:2px;margin:4px 0 2px}
 #bufFill{position:absolute;top:0;bottom:0;background:#5a5a64;border-radius:2px}
 #bufPlay{position:absolute;top:-2px;width:2px;height:8px;background:#fff}
@@ -249,7 +287,7 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 #jfShelves[hidden]{display:none}
 .shelf{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
 .shelf::-webkit-scrollbar{display:none}
-.pcard{flex:none;width:158px;cursor:pointer}
+.pcard{flex:none;width:158px;cursor:pointer;border-radius:12px}
 .pcard:active{transform:scale(.985)}
 .pcard .part{position:relative;border-radius:12px;overflow:hidden;background:var(--surface-2);aspect-ratio:2/3}
 .pcard .part.wide{aspect-ratio:16/9}
@@ -261,6 +299,7 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .jfsort select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:10px 12px;min-height:56px}
 .jfhero{position:relative;border-radius:14px;overflow:hidden;background:var(--surface-2);aspect-ratio:16/7;margin-top:14px}
 .jfhero img{width:100%;height:100%;display:block;object-fit:cover}
+.jfhero img[hidden]{display:none}
 .jfhero .shade{position:absolute;inset:0;background:linear-gradient(to top,rgba(5,5,10,.88) 0%,rgba(5,5,10,.25) 55%,transparent 100%)}
 .jfhero .cap{position:absolute;left:20px;right:20px;bottom:16px}
 .jfhero .cap .t{font-size:clamp(24px,4.4vw,38px);font-weight:800;line-height:1.12}
@@ -271,7 +310,7 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .jfcast{margin-top:16px}
 .castlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px 24px;margin-top:8px}
 .castlist .cm{font-size:15px;line-height:1.45}
-.castlist .cm .role{color:var(--sub);font-size:14px}
+.castlist .cm .role{color:var(--sub);font-size:15px}
 .secthead{font-size:19px;font-weight:700;margin:26px 0 4px}
 /* The button block sits directly under the hero (Play first,
    before overview/cast) and reserves its rows' height so
@@ -286,10 +325,7 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .jfdetailnote .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:10px;color:var(--text)}
 .jfbtns .row + .row{margin-top:14px}
 .jfbtns .row.opts{padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
-.jfbtns .row.toggles .btn{background:var(--surface);border:1px solid var(--line)}
-.jfbtns .btn{min-height:56px;display:inline-flex;align-items:center;gap:8px;padding:12px 18px}
-.jfbtns .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
-.jfbtns .btn[aria-pressed="true"]{background:var(--accent-jf-fill);color:#fff;border-color:transparent}
+.jfbtns .btn{padding:12px 18px}
 .jfbtns .bigbtn{background:var(--accent-jf-fill);color:#fff;border-radius:999px;padding:14px 30px;font-size:16.5px;font-weight:700;min-height:56px;display:inline-flex;align-items:center;gap:10px}
 .jfbtns .bigbtn svg{width:20px;height:20px;fill:#fff;flex:none}
 .jfbtns select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:11px 12px;min-height:56px;max-width:250px}
@@ -301,10 +337,11 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .eprow .ethumb img{width:100%;height:100%;display:block;object-fit:cover}
 .eprow .enum{flex:none;font-size:19px;font-weight:700;color:var(--sub);min-width:30px;text-align:right;padding-top:2px}
 .eprow .ebody{flex:1;min-width:0}
-.eprow .etitle{font-size:16.5px;font-weight:600}
-.eprow .eover{color:var(--sub);font-size:14px;line-height:1.5;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.eprow .etitle{font-size:17px;font-weight:600}
+.eprow .eover{color:var(--sub);font-size:15px;line-height:1.5;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .eprow .epdetails{flex:none;align-self:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:600;min-height:56px;color:var(--text)}
-.eprow .emeta{color:var(--sub);font-size:14px;margin-top:5px}
+.eprow .emeta{color:var(--sub);font-size:15px;margin-top:5px}
+.eprow .tick.favourite{color:#ff8a80}
 .eprow .tick{flex:none;color:#69d58a;font-size:19px;padding-top:2px}
 #vDetails{margin-top:24px;max-width:980px}
 #vDetails .secthead{margin-top:0}
@@ -312,7 +349,6 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .vstats b{color:var(--text);font-weight:600}
 .vchapters{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .vchapters:empty{display:none}
-.vchapters .chip.active{background:var(--accent-fill);color:#fff}
 .vdescbox[hidden]{display:none}
 .vdesc a.desclink,.vdesc button.desctime{display:inline-flex;align-items:center;min-height:56px;padding:0 12px;margin:2px 2px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--accent);font-size:15px;font-weight:600;text-decoration:none;vertical-align:middle}
 .vdesc button.desctime{color:var(--text)}
@@ -349,16 +385,16 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .lc-new[hidden]{display:none}
 .lc-new svg{width:18px;height:18px;fill:currentColor}
 .lc-foot{color:var(--sub);font-size:14px;margin-top:10px}
-.pcard .ptitle{font-size:15px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.pcard .psub{color:var(--sub);font-size:14px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.progbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
+.pcard .ptitle{font-size:17px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pcard .psub{color:var(--sub);font-size:15px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.progbar{z-index:2;position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.25)}
 .progbar i{display:block;height:100%;background:var(--accent-jf)}
 .progbar.yt i{background:var(--accent-yt)}
 .jfgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:22px 14px;margin-top:6px}
 .jfgrid .pcard{width:auto}
 .tabfade{animation:tabin 180ms ease-out}
 @keyframes tabin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.tabfade{animation:none}.skel .thumbwrap,.skel .skline{animation:none}}
+@media (prefers-reduced-motion:reduce){.tabfade{animation:none}.skel .thumbwrap,.skel .skline{animation:none}.card:active,.pcard:active,.eprow:active{transform:none}}
 
 /* Boot tab applied by the inline script before the views parse:
    no YouTube flash when Jellyfin (or a deep link) is the landing. */
@@ -405,9 +441,9 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
 </script>
 
 <header>
-  <div class="logo" id="logoHome" title="TeslaDrive home">
-    <img src="logo.png" alt="TeslaDrive"><div class="wordmark">TeslaDrive</div>
-  </div>
+  <button type="button" class="logo" id="logoHome" title="TeslaDrive home" aria-label="TeslaDrive home">
+    <img src="logo.png" alt=""><span class="wordmark">TeslaDrive</span>
+  </button>
   <nav class="tabseg" id="tabBar" aria-label="Source">
     <button id="tabBtnYt" data-tab="youtube" class="active">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.6 7.2a2.7 2.7 0 0 0-1.9-1.9C18 4.8 12 4.8 12 4.8s-6 0-7.7.5A2.7 2.7 0 0 0 2.4 7.2 28.3 28.3 0 0 0 2 12a28.3 28.3 0 0 0 .4 4.8 2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.7.5 7.7.5s6 0 7.7-.5a2.7 2.7 0 0 0 1.9-1.9A28.3 28.3 0 0 0 22 12a28.3 28.3 0 0 0-.4-4.8zM10 15.2V8.8l5.2 3.2z"/></svg>
@@ -598,7 +634,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       <div class="ctl-note" id="watchNotice" role="status"></div>
     </div>
     <div class="watchtitlerow"><div class="watchtitle" id="npTitle">—</div><span class="livebadge" id="liveBadge" hidden>LIVE</span></div>
-    <div class="watchchannel" id="npChannel"></div>
+    <button type="button" class="watchchannel" id="npChannel" disabled></button>
     <div id="liveChatBox" hidden>
       <div class="lc-head">
         <div class="secthead">Live chat</div>
@@ -801,12 +837,96 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     mute: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5v5h3.5L12 19V5L6.5 9.5H3zm13.6 3.9l2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"/></svg>',
     fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>',
   };
-  function thumb(id, img) {
+  function thumb(id, img, onFail) {
     img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
     img.onerror = function () {
       if (img.src.indexOf('hqdefault') >= 0) img.src = 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg';
-      else img.onerror = null;
+      else { img.onerror = null; if (onFail) onFail(); }
     };
+  }
+  // ---- Batch F shared card/button language ----------------------
+  // Cards carry nested targets (channel button, episode Details),
+  // so they cannot be a native <button> without invalid nesting:
+  // role=button + tabindex + Enter/Space is the structure-safe
+  // semantic. Key activation only fires when the card itself is
+  // focused — Enter/Space on a nested button keeps that button's
+  // own native activation and never also plays/opens the card.
+  function makeActivatable(el, label, onActivate) {
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '0');
+    if (label) el.setAttribute('aria-label', label);
+    el.onclick = function () { onActivate(); };
+    el.onkeydown = function (ev) {
+      if (ev.target !== el) return;
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+        ev.preventDefault();
+        if (!ev.repeat) onActivate();
+      }
+    };
+    return el;
+  }
+  // One chip active treatment + state, whatever the chip family
+  // (topic/personal/library/season/chapter): .active paint from
+  // the accent token, aria-pressed mirrors it for assistive tech.
+  function setChipActive(el, on) {
+    el.classList.toggle('active', !!on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  // Title placeholder behind card art: visible alone when there
+  // is no art, revealed when a broken img removes itself. Title
+  // is metadata — textContent only, never innerHTML.
+  function artPlaceholder(title) {
+    var d = document.createElement('div');
+    d.className = 'artplaceholder';
+    d.setAttribute('aria-hidden', 'true');
+    var t = document.createElement('span');
+    t.textContent = title || 'Untitled';
+    d.appendChild(t);
+    return d;
+  }
+  function artImg(src) {
+    var img = document.createElement('img');
+    img.alt = ''; img.loading = 'lazy';
+    img.onerror = function () { img.onerror = null; img.remove(); };
+    img.src = src;
+    return img;
+  }
+  // Watched tick + favourite heart on the art (top-left), from
+  // whichever state the data carries; absent when neither does.
+  // Icon-only badges: the card's aria-label names the state.
+  function artStateBadges(it) {
+    if (!it || (!it.played && !it.favourite)) return null;
+    var wrap = document.createElement('span');
+    wrap.className = 'artbadges';
+    wrap.setAttribute('aria-hidden', 'true');
+    if (it.played) {
+      var w = document.createElement('span');
+      w.className = 'artbadge watched'; w.title = 'Watched';
+      w.innerHTML = ICONS.check;
+      wrap.appendChild(w);
+    }
+    if (it.favourite) {
+      var f = document.createElement('span');
+      f.className = 'artbadge favourite'; f.title = 'Favourite';
+      f.innerHTML = ICONS.heartFill;
+      wrap.appendChild(f);
+    }
+    return wrap;
+  }
+  function resumeBadge(sec) {
+    if (!sec) return null;
+    var b = document.createElement('span');
+    b.className = 'artbadge resume';
+    b.setAttribute('aria-hidden', 'true');
+    b.textContent = 'Resume ' + fmtDur(sec);
+    return b;
+  }
+  function cardStateLabel(it) {
+    var bits = [];
+    if (it && it.played) bits.push('watched');
+    if (it && it.favourite) bits.push('favourite');
+    if (it && it.resumeSec) bits.push('resume at ' + fmtDur(it.resumeSec));
+    return bits.length ? ' (' + bits.join(', ') + ')' : '';
   }
 
   // ---- home grid ----
@@ -861,7 +981,9 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     if (!it || !/^[A-Za-z0-9_-]{11}$/.test(it.id)) return null;
     var card = document.createElement('div'); card.className = 'card';
     var tw = document.createElement('div'); tw.className = 'thumbwrap';
-    var img = document.createElement('img'); img.alt = ''; thumb(it.id, img);
+    tw.appendChild(artPlaceholder(it.title));
+    var img = document.createElement('img'); img.alt = '';
+    thumb(it.id, img, function () { img.remove(); });
     tw.appendChild(img);
     // Instant-play surface: the badge says tapping plays (unlike
     // Jellyfin poster cards, which open detail and have none).
@@ -874,23 +996,42 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       badge.textContent = dur; tw.appendChild(badge);
     }
     var ypct = ytProgressPct(it.id);
+    var yprog = ytProgress[it.id];
     if (ypct >= 2 && ypct <= 95) {
+      var rb = resumeBadge(yprog && yprog.pos);
+      if (rb) tw.appendChild(rb);
       var pb = document.createElement('div'); pb.className = 'progbar yt';
       var fill = document.createElement('i'); fill.style.width = ypct + '%';
       pb.appendChild(fill); tw.appendChild(pb);
     }
     var meta = document.createElement('div'); meta.className = 'cardmeta';
-    var av = document.createElement('div'); av.className = 'avatar';
+    var hasChannel = !!(it.channelId && !(opts && opts.suppressChannelId && it.channelId === opts.suppressChannelId));
+    // Avatar + channel name are >=56px channel targets beside
+    // the whole-card Play target. The name button is the one
+    // keyboard stop; the avatar button is touch/mouse only
+    // (tabindex -1) so the same destination isn't tabbed twice.
+    var av = document.createElement(hasChannel ? 'button' : 'div');
+    av.className = 'avatar' + (hasChannel ? ' link' : '');
     av.style.background = avatarColor(it.channel);
     av.textContent = (String(it.channel || '?').trim().charAt(0) || '?').toUpperCase();
     var tx = document.createElement('div'); tx.className = 'cardtext';
     var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = it.title || 'Untitled';
-    var s1 = document.createElement('div'); s1.className = 'cardsub'; s1.textContent = it.channel || '';
-    if (it.channelId && !(opts && opts.suppressChannelId && it.channelId === opts.suppressChannelId)) {
+    var s1 = document.createElement(hasChannel ? 'button' : 'div');
+    s1.className = 'cardsub' + (hasChannel ? ' link' : '');
+    if (hasChannel) {
       var goChannel = function (ev) { ev.stopPropagation(); openChannel(it.channelId, it.channel, false); };
-      s1.className += ' link'; s1.title = 'More from ' + (it.channel || 'this channel');
+      var chName = document.createElement('span');
+      chName.textContent = it.channel || '';
+      s1.appendChild(chName);
+      s1.title = 'More from ' + (it.channel || 'this channel');
+      s1.setAttribute('aria-label', 'More from ' + (it.channel || 'this channel'));
       s1.onclick = goChannel;
-      av.className += ' link'; av.onclick = goChannel;
+      av.title = s1.title;
+      av.setAttribute('aria-label', s1.getAttribute('aria-label'));
+      av.setAttribute('tabindex', '-1');
+      av.onclick = goChannel;
+    } else {
+      s1.textContent = it.channel || '';
     }
     tx.appendChild(tt); tx.appendChild(s1);
     var views = it.viewCount == null ? '' : fmtCount(it.viewCount) + ' views';
@@ -900,7 +1041,10 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     }
     meta.appendChild(av); meta.appendChild(tx);
     card.appendChild(tw); card.appendChild(meta);
-    card.onclick = function () { play(it); };
+    makeActivatable(card,
+      'Play ' + (it.title || 'Untitled') +
+        ((ypct >= 2 && ypct <= 95 && yprog && yprog.pos) ? ' (resume at ' + fmtDur(yprog.pos) + ')' : ''),
+      function () { play(it); });
     return card;
   }
   // Video ids currently in the home grid, so appended pages never
@@ -1200,7 +1344,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     var matched = '';
     $('chips').querySelectorAll('.chip').forEach(function (b) {
       var on = !!id && b.dataset.chipId === id;
-      b.classList.toggle('active', on);
+      setChipActive(b, on);
       if (on) matched = b.textContent;
     });
     activeChip = matched;
@@ -1219,6 +1363,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
   function chipButton(label, onTap, id) {
     var b = document.createElement('button');
     b.className = 'chip' + (id && id === activeChipId ? ' active' : '');
+    b.setAttribute('aria-pressed', id && id === activeChipId ? 'true' : 'false');
     b.dataset.chipId = id || '';
     b.textContent = label;
     b.onclick = function () {
@@ -1269,6 +1414,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       var id = c.source + ':' + c.concept;
       var b = document.createElement('button');
       b.className = 'chip personal' + (id === activeChipId ? ' active' : '');
+      b.setAttribute('aria-pressed', id === activeChipId ? 'true' : 'false');
       b.dataset.chipId = id;
       b.dataset.personalConcept = c.concept;
       b.dataset.personalSource = c.source;
@@ -2617,6 +2763,9 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       ? it.series + (it.season != null ? ' · S' + it.season : '') + (it.episode != null ? ' E' + it.episode : '')
       : (it.channel || '');
     npCh.className = 'watchchannel' + (curChannelId ? ' link' : '');
+    npCh.disabled = !curChannelId;
+    if (curChannelId) npCh.setAttribute('aria-label', 'More from ' + (curChannelName || 'this channel'));
+    else npCh.removeAttribute('aria-label');
     npCh.onclick = curChannelId ? function () { openChannel(curChannelId, curChannelName, true); } : null;
     // The load sentence persists through stream-info + first
     // frame (startWCPlayback/onBuffering reuse it): a resume
@@ -2697,7 +2846,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       var end = b.dataset.end ? Number(b.dataset.end) : null;
       if (pos >= start && (end == null || pos < end)) active = b;
     });
-    chips.forEach(function (b) { b.classList.toggle('active', b === active); });
+    chips.forEach(function (b) { setChipActive(b, b === active); });
   }
   // Description with linkified timestamps/URLs, built from DOM
   // nodes only — description text is untrusted and never becomes
@@ -2770,6 +2919,8 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         var npCh2 = $('npChannel');
         npCh2.textContent = curChannelName;
         npCh2.className = 'watchchannel link';
+        npCh2.disabled = false;
+        npCh2.setAttribute('aria-label', 'More from ' + (curChannelName || 'this channel'));
         npCh2.onclick = function () { openChannel(curChannelId, curChannelName, true); };
       }
       if (!isLiveStream && typeof d.duration === 'number' && d.duration > 0 && durationSec == null) durationSec = d.duration;
@@ -2798,6 +2949,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       chapters.forEach(function (c, i) {
         var b = document.createElement('button');
         b.className = 'chip';
+        b.setAttribute('aria-pressed', 'false');
         b.dataset.start = String(c.start);
         var end = c.end != null ? c.end : (chapters[i + 1] ? chapters[i + 1].start : null);
         if (end != null) b.dataset.end = String(end);
@@ -4435,7 +4587,8 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = s.snippet.title;
         tx.appendChild(tt); meta.appendChild(av); meta.appendChild(tx);
         card.appendChild(meta);
-        card.onclick = function () { openChannel(chId, s.snippet.title, false); };
+        makeActivatable(card, 'Open channel ' + (s.snippet.title || ''),
+          function () { openChannel(chId, s.snippet.title, false); });
         grid.appendChild(card);
       });
       setMoreUI();
@@ -4538,10 +4691,9 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       items.forEach(function (pl) {
         var card = document.createElement('div'); card.className = 'card';
         var tw = document.createElement('div'); tw.className = 'thumbwrap';
-        var img = document.createElement('img'); img.alt = '';
+        tw.appendChild(artPlaceholder(pl.snippet.title));
         var th = pl.snippet.thumbnails && (pl.snippet.thumbnails.medium || pl.snippet.thumbnails.default);
-        if (th) img.src = th.url;
-        tw.appendChild(img);
+        if (th && th.url) tw.appendChild(artImg(th.url));
         var meta = document.createElement('div'); meta.className = 'cardmeta';
         var tx = document.createElement('div'); tx.className = 'cardtext';
         var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = pl.snippet.title;
@@ -4549,7 +4701,8 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         s1.textContent = (pl.contentDetails.itemCount || 0) + ' videos';
         tx.appendChild(tt); tx.appendChild(s1); meta.appendChild(tx);
         card.appendChild(tw); card.appendChild(meta);
-        card.onclick = function () { ytPlaylistVideos(pl.id, pl.snippet.title, 'push'); };
+        makeActivatable(card, 'Open playlist ' + (pl.snippet.title || ''),
+          function () { ytPlaylistVideos(pl.id, pl.snippet.title, 'push'); });
         grid.appendChild(card);
       });
       setMoreUI();
@@ -4654,13 +4807,15 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
   function jfShowShelves(show) { $('jfShelves').hidden = !show; }
   function jfSyncLibChips(libId) {
     $('jfLibChips').querySelectorAll('.chip').forEach(function (c) {
-      c.classList.toggle('active', !!libId && c.dataset.libId === libId);
+      setChipActive(c, !!libId && c.dataset.libId === libId);
     });
   }
   function jfMetaLine(it) {
+    // Resume lives on the art as a badge (jfPosterCard), never
+    // last in this truncating sub-line where narrow cards cut
+    // it first.
     return [it.series ? it.series + (it.season != null ? ' S' + it.season : '') + (it.episode != null ? ' E' + it.episode : '') : null,
-      it.year, it.duration ? fmtDur(it.duration) : null,
-      it.resumeSec ? 'Resume ' + fmtDur(it.resumeSec) : null].filter(Boolean).join(' · ');
+      it.year, it.duration ? fmtDur(it.duration) : null].filter(Boolean).join(' · ');
   }
   function jfPosterCard(it, wide) {
     var d = document.createElement('div');
@@ -4678,11 +4833,18 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     else if (it.imageTag) artPick = { id: it.id, type: 'Primary' };
     else if (it.thumbTag) artPick = { id: it.id, type: 'Thumb' };
     else if (it.backdropTag) artPick = { id: it.id, type: 'Backdrop' };
+    // Title placeholder behind the art: no tag, or a broken
+    // image removing itself, leaves the title — not a blank
+    // rectangle. Shelves, library, search and similar all
+    // render through here, so all four get the same badges.
+    art.appendChild(artPlaceholder(it.title));
     if (artPick) {
-      var img = document.createElement('img'); img.alt = ''; img.loading = 'lazy';
-      img.src = jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(artPick.id) + '&type=' + artPick.type + '&maxWidth=' + (wide ? 640 : 342));
-      art.appendChild(img);
+      art.appendChild(artImg(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(artPick.id) + '&type=' + artPick.type + '&maxWidth=' + (wide ? 640 : 342))));
     }
+    var stateBadges = artStateBadges(it);
+    if (stateBadges) art.appendChild(stateBadges);
+    var rBadge = resumeBadge(it.resumeSec);
+    if (rBadge) art.appendChild(rBadge);
     if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) {
       var pb = document.createElement('div'); pb.className = 'progbar';
       var fill = document.createElement('i'); fill.style.width = it.playedPct + '%';
@@ -4696,7 +4858,8 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     // No play badge: tapping a poster opens detail, it does
     // not play — the badge is reserved for instant-play
     // surfaces so it always means the same thing.
-    d.onclick = function () { jfOpenDetail(it.id, it); };
+    makeActivatable(d, 'Open ' + (it.title || 'Untitled') + cardStateLabel(it),
+      function () { jfOpenDetail(it.id, it); });
     return d;
   }
   function jfPlayObj(it, extra) {
@@ -4815,6 +4978,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         // No library chip is active during search, even if the
         // libraries land after the search already started.
         b.className = 'chip' + (jfGridMode !== 'search' && selected && lib.id === selected.id ? ' active' : '');
+        b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
         b.dataset.libId = lib.id;
         b.textContent = lib.name;
         b.onclick = function () {
@@ -5455,7 +5619,9 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       (it.parentBackdropId ? jfImgUrl(it.parentBackdropId, 'Backdrop', it.parentBackdropTag, 1280) : '') ||
       jfImgUrl(it.id, 'Primary', it.imageTag, 1280) ||
       jfImgUrl(it.id, 'Thumb', it.thumbTag, 1280);
-    if (bdUrl) bd.src = bdUrl; else bd.removeAttribute('src');
+    bd.onerror = function () { bd.hidden = true; };
+    if (bdUrl) { bd.hidden = false; bd.src = bdUrl; }
+    else { bd.hidden = true; bd.removeAttribute('src'); }
     jfRenderMeta(it);
     // Overview is detail-only; until it arrives say so instead of
     // leaving a blank gap (card/stub renders have no overview).
@@ -5583,10 +5749,11 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     }
     btns.appendChild(playRow);
     if (optsRow.children.length || optsRow.textContent) btns.appendChild(optsRow);
-    // Watched state is on the card, so its toggle renders instantly;
-    // favourite state is detail-only — the button appears when the
-    // detail call returns rather than guessing its state. The
-    // toggles row keeps its height either way (CSS min-height).
+    // Watched/favourite state rides the card (mapJfItem), so
+    // both toggles render instantly from a poster tap; a stub
+    // without them (Go to series) waits for the detail call
+    // rather than guessing. The toggles row keeps its height
+    // either way (CSS min-height).
     if (it.played != null) {
       var watchedBtn = document.createElement('button');
       watchedBtn.className = 'btn jf-watched';
@@ -5712,11 +5879,11 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       d.seasons.forEach(function (s) {
         var b = document.createElement('button');
         b.className = 'chip';
+        b.setAttribute('aria-pressed', 'false');
         b.dataset.seasonId = s.id;
         b.textContent = s.title + (s.childCount ? ' (' + s.childCount + ')' : '');
         b.onclick = function () {
-          chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
-          b.classList.add('active');
+          chips.querySelectorAll('.chip').forEach(function (c) { setChipActive(c, c === b); });
           // Remember the browsed season on the detail entry,
           // so returning to it (search Back, detail chain)
           // reopens on this season even if the detail DOM was
@@ -5734,8 +5901,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       });
       function startOn(season) {
         if (jfDetailId !== id || seq !== jfSeasonsSeq || jfDead) return;
-        chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
-        if (chipById[season.id]) chipById[season.id].classList.add('active');
+        chips.querySelectorAll('.chip').forEach(function (c) { setChipActive(c, c === chipById[season.id]); });
         jfLoadEpisodes(id, season.id, list);
         navScrollMaybe();
       }
@@ -5791,8 +5957,13 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
           num.textContent = ep.episode != null ? ep.episode : '';
           row.appendChild(num);
           var th = document.createElement('div'); th.className = 'ethumb';
+          th.appendChild(artPlaceholder(ep.title));
           var tUrl = jfImgUrl(ep.id, 'Primary', ep.imageTag, 400);
-          if (tUrl) { var im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = tUrl; th.appendChild(im); }
+          if (tUrl) th.appendChild(artImg(tUrl));
+          var epBadges = artStateBadges(ep);
+          if (epBadges) th.appendChild(epBadges);
+          var epResume = resumeBadge(ep.resumeSec);
+          if (epResume) th.appendChild(epResume);
           // Instant-play surface: badge on the thumb. The
           // Details button is the way to the episode page.
           var badge = document.createElement('span'); badge.className = 'playbadge small';
@@ -5809,8 +5980,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
           body.appendChild(tt);
           if (ep.overview) { var ov = document.createElement('div'); ov.className = 'eover'; ov.textContent = ep.overview; body.appendChild(ov); }
           var em = document.createElement('div'); em.className = 'emeta';
-          em.textContent = [ep.duration ? fmtDur(ep.duration) : null,
-            ep.resumeSec ? 'Resume ' + fmtDur(ep.resumeSec) : null].filter(Boolean).join(' · ');
+          em.textContent = ep.duration ? fmtDur(ep.duration) : '';
           body.appendChild(em);
           row.appendChild(body);
           if (ep.played) { var tick = document.createElement('div'); tick.className = 'tick'; tick.innerHTML = ICONS.check; tick.querySelector('svg').setAttribute('width', '20'); tick.querySelector('svg').setAttribute('height', '20'); row.appendChild(tick); }
@@ -5823,7 +5993,8 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
             jfOpenDetail(ep.id, ep);
           };
           row.appendChild(detBtn);
-          row.onclick = function () { jfPlayItem(ep); };
+          makeActivatable(row, 'Play ' + (ep.title || 'episode') + cardStateLabel(ep),
+            function () { jfPlayItem(ep); });
           list.appendChild(row);
         });
         navScrollMaybe();

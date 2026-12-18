@@ -1715,6 +1715,11 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       parentBackdropTag: (it.ParentBackdropImageTags && it.ParentBackdropImageTags[0]) || null,
       parentBackdropId: it.ParentBackdropItemId || null,
       played: !!ud.Played,
+      // Favourite rides every shelf/library/search/similar item
+      // (not just detail) so poster cards can show the heart
+      // wherever the data carries it — same UserData source as
+      // played above.
+      favourite: !!ud.IsFavorite,
       playedPct: typeof ud.PlayedPercentage === 'number' ? Math.round(ud.PlayedPercentage) : null,
       resumeSec: ud.PlaybackPositionTicks ? Math.round(ud.PlaybackPositionTicks / 1e7) : null,
     };

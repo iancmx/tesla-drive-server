@@ -108,9 +108,21 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .searchback .searchbacklabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #jfSearchBack{margin-top:14px}
 .canvaswrap{background:#000;border-radius:12px;overflow:hidden;position:relative}
-#nc{width:100%;display:block;background:#000}
+.canvaswrap:fullscreen{border-radius:0;display:flex;align-items:center;justify-content:center}
+.canvaswrap:fullscreen #nc{width:100%;height:100%;object-fit:contain}
+#nc{width:100%;display:block;background:#000;cursor:pointer}
 #buffering{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:600;letter-spacing:.02em;z-index:3}
 #buffering[hidden]{display:none}
+/* Brief play/pause glyph after a canvas tap. */
+#tapGlyph{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:88px;height:88px;border-radius:50%;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:5}
+#tapGlyph[hidden]{display:none}
+#tapGlyph svg{width:42px;height:42px;fill:#fff}
+/* Big scrub readout while the seek thumb is held. */
+#scrubReadout{position:absolute;left:50%;top:12%;transform:translateX(-50%);background:rgba(0,0,0,.78);color:#fff;font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;padding:10px 26px;border-radius:14px;pointer-events:none;z-index:5;white-space:nowrap}
+#scrubReadout[hidden]{display:none}
+/* Blocked-audio affordance: the tap that resumes the context. */
+#soundBtn{position:absolute;left:50%;bottom:8%;transform:translateX(-50%);background:var(--accent-fill);color:#fff;font-size:18px;font-weight:700;border-radius:999px;padding:14px 32px;min-height:60px;z-index:6;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+#soundBtn[hidden]{display:none}
 #ccOverlay{position:absolute;left:50%;transform:translateX(-50%);bottom:7%;max-width:92%;background:rgba(0,0,0,.78);color:#fff;font-size:clamp(17px,2.6vw,27px);font-weight:600;line-height:1.35;text-align:center;padding:6px 16px;border-radius:10px;pointer-events:none;z-index:2}
 #ccOverlay[hidden]{display:none}
 #playError{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;background:rgba(5,5,10,.88);padding:28px;text-align:center;z-index:4}
@@ -122,20 +134,41 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 #btnPlayBack{background:var(--surface-2);border:1px solid var(--line);color:var(--text)}
 .state .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:16px;color:var(--text)}
 .watchctl .btn[aria-pressed="true"]{background:var(--accent-yt-fill);color:#fff;border-color:transparent}
-.watchtitle{font-size:22px;font-weight:700;line-height:1.3;margin-top:16px}
+.watchtitle{font-size:22px;font-weight:700;line-height:1.3;margin-top:18px}
 .watchtitlerow{display:flex;align-items:center;gap:12px}
 .watchtitlerow .watchtitle{flex:1;min-width:0}
 .livebadge{flex:none;background:var(--accent-yt);color:#fff;font-weight:700;font-size:15px;letter-spacing:.05em;padding:7px 13px;border-radius:999px;white-space:nowrap}
 .livebadge::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#fff;margin-right:7px;vertical-align:1px}
 .watchchannel{color:var(--sub);font-size:15px;margin-top:5px}
-.seekrow{display:flex;align-items:center;gap:14px;margin-top:14px;background:var(--surface);border-radius:12px;padding:12px 16px}
-.seekrow .time{min-width:58px;text-align:center;font-size:15px;font-variant-numeric:tabular-nums;color:var(--text)}
-.seekrow input[type=range]{flex:1;min-width:120px;accent-color:var(--accent);height:48px}
-.seekrow input[type=range]:disabled{opacity:.35}
-.watchctl{margin-top:14px;background:var(--surface);border-radius:14px;padding:12px 14px}
+/* Compact control cluster directly under the canvas, above
+   title/details: every transport control is reachable without
+   scrolling past them. */
+.seekrow{display:flex;align-items:center;gap:12px;margin-top:10px;background:var(--surface);border-radius:12px;padding:4px 16px}
+.seekrow .time{min-width:52px;text-align:center;font-size:16px;font-variant-numeric:tabular-nums;color:var(--text)}
+.seekrow .time.remain{color:var(--sub);min-width:64px}
+/* Sliders: full 56px hit area, 32px thumb — car-touch targets,
+   not desktop hairlines. */
+input[type=range].bigslider{-webkit-appearance:none;appearance:none;background:transparent;height:56px;min-height:56px;cursor:pointer}
+input[type=range].bigslider::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line)}
+input[type=range].bigslider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:32px;height:32px;border-radius:50%;background:var(--accent);border:3px solid #fff;margin-top:-13px;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+input[type=range].bigslider::-moz-range-track{height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line)}
+input[type=range].bigslider::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:var(--accent);border:3px solid #fff}
+input[type=range].bigslider:disabled{opacity:.35;cursor:default}
+.seekrow input[type=range]{flex:1;min-width:120px}
+.watchctl{margin-top:10px;background:var(--surface);border-radius:14px;padding:10px 14px}
 .watchctl .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.watchctl .row + .row{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.watchctl .row + .row{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .watchctl .row.diag{gap:18px}
+.watchctl .row.status{gap:16px}
+.ctl-note{color:var(--sub);font-size:15px;line-height:1.45}
+.ctl-note:empty{display:none}
+#audioNotice{color:#d8a24a;font-weight:600}
+#liveBehind{color:var(--sub);font-size:16px;font-variant-numeric:tabular-nums}
+#volPct{min-width:54px;text-align:center;font-size:16px;font-variant-numeric:tabular-nums}
+#btnMute{min-width:56px;justify-content:center;padding:12px 14px}
+.resumechip{display:inline-flex;align-items:center;gap:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:6px 8px 6px 20px;font-size:16px;font-weight:600}
+.resumechip[hidden]{display:none}
+.resumechip button{background:var(--accent-fill);color:#fff;border-radius:999px;padding:10px 22px;font-size:15px;font-weight:700;min-height:56px}
 .watchctl .row .sp{flex:1}
 .watchctl .btn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px;display:inline-flex;align-items:center;gap:8px}
 .watchctl .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
@@ -144,13 +177,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .bufbar{position:relative;height:4px;background:#26262c;border-radius:2px;margin:4px 0 2px}
 #bufFill{position:absolute;top:0;bottom:0;background:#5a5a64;border-radius:2px}
 #bufPlay{position:absolute;top:-2px;width:2px;height:8px;background:#fff}
-.watchctl label{color:var(--sub);font-size:15px}
-.watchctl input[type=range]{flex:1;min-width:110px;accent-color:var(--accent);height:40px}
+.watchctl label{color:var(--sub);font-size:15px;font-weight:600}
+.watchctl label[hidden]{display:none}
+.watchctl input[type=range]{flex:1;min-width:110px}
 .watchctl select{height:56px}
-.watchctl .stat{display:inline-flex;align-items:center;gap:6px;color:var(--sub);font-size:15px;font-variant-numeric:tabular-nums}
-.npstate{color:var(--sub);font-size:15px}
-#npFps{color:#7ddb8a;font-weight:600;font-size:15px}
-#npSpeed{color:#8ab4f8;font-weight:600;font-size:15px}
+.watchctl select[hidden]{display:none}
+.watchctl .stat{display:inline-flex;align-items:center;gap:6px;color:var(--sub);font-size:16px;font-variant-numeric:tabular-nums}
+/* Playback state promoted out of the diag row: readable at a
+   glance from the passenger seat. */
+.npstate{color:var(--text);font-size:19px;font-weight:700;line-height:1.3}
+#npFps{color:#7ddb8a;font-weight:600}
+#npSpeed{color:#8ab4f8;font-weight:600}
+#diagRow[hidden]{display:none}
 /* ---- tab segments (live in the header app bar) ---- */
 .tabseg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px;gap:4px;flex:none}
 .tabseg button{display:flex;align-items:center;gap:9px;border-radius:999px;padding:12px 22px;font-size:16px;font-weight:600;min-height:56px;color:var(--sub)}
@@ -274,8 +312,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .lc-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
 .lc-head .secthead{margin:0}
 .lc-note{color:var(--sub);font-size:15px}
+.lc-wrap{position:relative}
 .lc-list{max-height:360px;overflow-y:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:4px 16px}
+.lc-list[hidden]{display:none}
 .lc-list .vcomment{margin-bottom:0}
+.lc-list .vcnote{padding:14px 0}
+.lc-gap{color:var(--sub);font-size:14.5px;text-align:center;padding:10px 0;border-top:1px solid var(--line)}
+.lc-new{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:var(--accent-fill);color:#fff;font-size:15px;font-weight:700;border-radius:999px;padding:12px 26px;min-height:56px;box-shadow:0 10px 30px rgba(0,0,0,.45);display:inline-flex;align-items:center;gap:8px;z-index:2}
+.lc-new[hidden]{display:none}
+.lc-new svg{width:18px;height:18px;fill:currentColor}
 .lc-foot{color:var(--sub);font-size:14px;margin-top:10px}
 .pcard .ptitle{font-size:15px;font-weight:500;line-height:1.35;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pcard .psub{color:var(--sub);font-size:14px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -423,13 +468,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 <div id="watchView">
   <main>
     <button class="backbtn" id="btnBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg> Back</button>
-    <div class="canvaswrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div><div id="playError" hidden role="alert"><div id="playErrorMsg"></div><div class="errbtns"><button id="btnPlayRetry">Retry</button><button id="btnPlayBack">Back</button></div></div></div>
-    <div class="watchtitlerow"><div class="watchtitle" id="npTitle">—</div><span class="livebadge" id="liveBadge" hidden>LIVE</span></div>
-    <div class="watchchannel" id="npChannel"></div>
+    <div class="canvaswrap" id="canvasWrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div><div id="tapGlyph" hidden></div><div id="scrubReadout" hidden></div><button id="soundBtn" hidden>Tap for sound</button><div id="playError" hidden role="alert"><div id="playErrorMsg"></div><div class="errbtns"><button id="btnPlayRetry">Retry</button><button id="btnPlayBack">Back</button></div></div></div>
     <div class="seekrow">
       <span class="time" id="timeNow">0:00</span>
-      <input type="range" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Seek">
+      <input type="range" class="bigslider" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Seek">
       <span class="time" id="timeDur">0:00</span>
+      <span class="time remain" id="timeRemain" title="Time remaining"></span>
     </div>
     <div class="bufbar"><div id="bufFill"></div><div id="bufPlay"></div></div>
     <div class="watchctl">
@@ -437,11 +481,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         <button class="btn btn-primary" id="npPause" disabled>Pause</button>
         <button class="btn" id="btnBack10" disabled>&#8722;10s</button>
         <button class="btn" id="btnFwd10" disabled>+10s</button>
+        <button class="btn" id="btnGoLive" hidden>Go live</button>
+        <span id="liveBehind" hidden></span>
         <span class="sp"></span>
+        <button class="btn" id="btnMute" aria-pressed="false" aria-label="Mute"></button>
         <label for="vol">Volume</label>
-        <input type="range" id="vol" min="0" max="100" value="100">
+        <input type="range" class="bigslider" id="vol" min="0" max="100" value="100" aria-label="Volume">
+        <span id="volPct">100%</span>
+        <button class="btn" id="btnFullscreen">Fullscreen</button>
       </div>
       <div class="row">
+        <label for="btnCC">Captions</label>
         <button class="btn" id="btnCC" disabled aria-pressed="false">CC</button>
         <select id="ccLang" aria-label="Caption language" hidden></select>
         <span id="ccOffsetWrap" hidden>
@@ -449,20 +499,36 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           <span id="ccOffVal" style="min-width:52px;text-align:center;display:inline-block">CC 0.0s</span>
           <button class="btn" id="ccOffPlus" aria-label="Subtitles later">+0.5s</button>
         </span>
+        <span class="ctl-note" id="ccNote"></span>
+        <label for="audioSel" id="audioLabel" hidden>Audio</label>
         <select id="audioSel" aria-label="Audio track" hidden></select>
+        <label for="qualityWatch" id="qualityLabel">Quality</label>
         <select id="qualityWatch" aria-label="Quality">
           <option value="360">360p</option>
           <option value="480">480p</option>
           <option value="720" selected>720p</option>
           <option value="1080">1080p (heavy)</option>
         </select>
+        <span class="ctl-note" id="qualityNote"></span>
       </div>
-      <div class="row diag">
+      <div class="row status">
         <span class="npstate" id="npState">Idle</span>
-        <span class="stat" id="npFps">0 FPS</span>
-        <span class="stat" id="npSpeed" title="Download speed"></span>
+        <span class="stat" id="npBuffered" title="Buffered ahead"></span>
+        <span class="stat" id="npRes" title="Actual resolution"></span>
+        <span class="ctl-note" id="audioNotice" hidden>Audio unavailable for this stream</span>
+        <span class="resumechip" id="resumeChip" hidden><span id="resumeChipText"></span><button id="btnStartOver">Start over</button></span>
+        <span class="sp"></span>
+        <button class="btn btn-minor" id="btnDiag" aria-expanded="false">Playback details</button>
       </div>
+      <div class="row diag" id="diagRow" hidden>
+        <span class="stat" id="npFps">Frame rate —</span>
+        <span class="stat" id="npSpeed" title="Download speed">Download —</span>
+      </div>
+      <div class="ctl-note" id="seekNote"></div>
+      <div class="ctl-note" id="watchNotice" role="status"></div>
     </div>
+    <div class="watchtitlerow"><div class="watchtitle" id="npTitle">—</div><span class="livebadge" id="liveBadge" hidden>LIVE</span></div>
+    <div class="watchchannel" id="npChannel"></div>
     <div id="liveChatBox" hidden>
       <div class="lc-head">
         <div class="secthead">Live chat</div>
@@ -470,8 +536,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         <span style="flex:1"></span>
         <button class="btn btn-minor" id="liveChatToggle">Hide chat</button>
       </div>
-      <div class="lc-list" id="liveChatList"></div>
-      <div class="lc-foot">Read-only — sending messages needs YouTube sign-in.</div>
+      <div class="lc-wrap">
+        <div class="lc-list" id="liveChatList"></div>
+        <button class="lc-new" id="liveChatNew" hidden><span id="liveChatNewText">New messages</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg></button>
+      </div>
+      <div class="lc-foot">Read-only here — sending messages isn't implemented in TeslaDrive, signed in or not.</div>
     </div>
     <div id="vDetails" hidden>
       <div class="secthead">About this video</div>
@@ -501,7 +570,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=20"></script>
+<script src="webcodecs-player.js?v=21"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -562,6 +631,19 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // invisibly behind the channel grid.
   var pauseOnLoad = false;
   var baseTimeSec = 0, scrubbing = false, seekInFlight = false;
+  // Batch D state honesty: loadLabel is the sentence that must
+  // survive the whole load ("Resuming at 3:20…", "Paused",
+  // "Jumping to live edge…") instead of being overwritten by a
+  // generic Starting/Buffering. pendingSeekLabel does the same
+  // for an in-player seek. liveAnchor anchors the behind-live
+  // estimate at the joined edge (see liveBehindSec).
+  var loadLabel = 'Buffering…', pendingSeekLabel = null;
+  // Sentences that own the state line outright (Jellyfin
+  // re-auth, boot loading) until the next startPlayback.
+  var stateOverride = null;
+  var liveAnchor = null; // {wall, pos} at first live frame
+  var resumeChipTimer = null, watchNoticeTimer = null, tapGlyphTimer = null;
+  var diagOpen = false;
   // YouTube watch progress, local to this browser only: videoId ->
   // {pos, dur, at}. Jellyfin has its own server-side resume; this is
   // for YouTube videos, which have none. Capped at ~200 entries.
@@ -619,6 +701,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 2.6 5 6 5c2 0 3.4 1.1 4.2 2.3h3.6C14.6 6.1 16 5 18 5c3.4 0 5.1 3.4 3.6 6.8C19.5 16.4 12 21 12 21z"/></svg>',
     heartFill: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>',
     star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3 1.1-6.5L2.6 9.3l6.5-.9z"/></svg>',
+    volume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5v5h3.5L12 19V5L6.5 9.5H3zm13.5 2.5a3.5 3.5 0 0 0-2-3.2v6.4a3.5 3.5 0 0 0 2-3.2zm-2-7.6v2.1a5.5 5.5 0 0 1 0 11v2.1a7.5 7.5 0 0 0 0-15.2z"/></svg>',
+    mute: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5v5h3.5L12 19V5L6.5 9.5H3zm13.6 3.9l2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"/></svg>',
+    fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>',
   };
   function thumb(id, img) {
     img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
@@ -1636,7 +1721,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         // position and the detail beneath renders instantly.
         navVisibility(entry);
         $('npTitle').textContent = 'Loading…';
-        $('npState').textContent = 'Loading…';
+        stateOverride = 'Loading…';
+        $('npState').textContent = stateOverride;
         var watchId = entry.item.id;
         jfFetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(watchId)))
           .then(function (d) {
@@ -1915,6 +2001,100 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function seekEnabled() {
     return !!(cur && durationSec != null && durationSec > 0 && !isLiveStream);
   }
+  // The paused truth a restart must preserve (#11): the live
+  // player's state, or pauseOnLoad while stream-info is still
+  // in flight. Every restart path (seek-restart, quality,
+  // audio switch) threads this through startPlayback opts.
+  function wasPausedForRestart() {
+    if (wcActive && wcPlayer) return !!wcPlayer.paused;
+    return !!pauseOnLoad;
+  }
+  function playerAudioState() {
+    return (wcActive && wcPlayer && wcPlayer.audioState) ? wcPlayer.audioState() : 'pending';
+  }
+  // Behind-live estimate. The exact broadcast edge is
+  // unknowable from here — the pipe itself runs ~15–20s
+  // behind it — so this measures how far behind the edge AS
+  // JOINED playback has fallen (pause/stall time), and the UI
+  // labels the inherent delay alongside. Anchored at the
+  // first live frame; quality change / Go live re-anchor.
+  function liveBehindSec() {
+    if (!isLiveStream || !liveAnchor) return 0;
+    var edgeEst = liveAnchor.pos + (Date.now() - liveAnchor.wall) / 1000;
+    return Math.max(0, edgeEst - currentPosition());
+  }
+  function showWatchNotice(msg) {
+    var el = $('watchNotice');
+    if (!el) return;
+    el.textContent = msg || '';
+    if (watchNoticeTimer) clearTimeout(watchNoticeTimer);
+    if (msg) watchNoticeTimer = setTimeout(function () { el.textContent = ''; }, 6000);
+  }
+  function hideResumeChip() {
+    if (resumeChipTimer) { clearTimeout(resumeChipTimer); resumeChipTimer = null; }
+    var chip = $('resumeChip');
+    if (chip) chip.hidden = true;
+  }
+  function showResumeChip(pos) {
+    var chip = $('resumeChip');
+    if (!chip) return;
+    $('resumeChipText').textContent = 'Resumed at ' + fmtDur(pos);
+    chip.hidden = false;
+    if (resumeChipTimer) clearTimeout(resumeChipTimer);
+    // Transient: long enough to read and tap in a moving car,
+    // then it gets out of the way.
+    resumeChipTimer = setTimeout(hideResumeChip, 15000);
+  }
+  // The one place the state sentence is decided, so it can
+  // never claim Playing while paused, blocked-audio-frozen,
+  // buffering, ended or in error. Priority: error > ended >
+  // scrub > load/seek label > paused > sound-off > buffering
+  // > playing (with no-audio called out).
+  function refreshPlaybackState() {
+    var el = $('npState');
+    if (!el || !cur) return;
+    if (wcFatal) return; // error message owns the line
+    if (stateOverride) { el.textContent = stateOverride; return; }
+    var paused = wasPausedForRestart() && !!(wcActive && wcPlayer);
+    var label;
+    if (wcEnded) label = isLiveStream ? 'Stream ended' : 'Ended';
+    else if (scrubbing) label = 'Seek to ' + fmtDur(Number($('seek').value) || 0);
+    else if (!wcActive || !wcPlayer) label = loadLabel;
+    else if (!wcFirstFrame) {
+      // Canvas-tap pause/resume during load flips the player
+      // before the first frame; the load sentence must follow.
+      label = paused ? (pauseOnLoad ? loadLabel : 'Paused')
+        : (/^Paused/.test(loadLabel) ? 'Buffering…' : loadLabel);
+    }
+    else if (paused) {
+      label = (pendingSeekLabel && wcPlayer.buffering)
+        ? 'Paused · ' + pendingSeekLabel.charAt(0).toLowerCase() + pendingSeekLabel.slice(1)
+        : 'Paused';
+      if (isLiveStream && liveBehindSec() > 5) label += ' · −' + fmtDur(liveBehindSec()) + ' behind live';
+    } else if (playerAudioState() === 'suspended') {
+      label = (wcPlayer && wcPlayer.audioUnavailable)
+        ? 'Playback blocked — tap to resume' : 'Sound off — tap for sound';
+    }
+    else if (pendingSeekLabel && wcPlayer.buffering) label = pendingSeekLabel;
+    else if (wcPlayer.buffering) label = 'Buffering…';
+    else if (playerAudioState() === 'unavailable') label = 'Playing · no audio';
+    else label = 'Playing';
+    if (el.textContent !== label) el.textContent = label;
+    // Tap-for-sound only when the user has NOT paused: a
+    // deliberate pause suspends the context on purpose.
+    var soundBtn = $('soundBtn');
+    if (soundBtn) {
+      soundBtn.hidden = !(wcActive && wcPlayer && !wcPlayer.paused && !wcEnded &&
+        playerAudioState() === 'suspended');
+      soundBtn.textContent = (wcPlayer && wcPlayer.audioUnavailable)
+        ? 'Tap to resume playback' : 'Tap for sound';
+    }
+    var notice = $('audioNotice');
+    if (notice) notice.hidden = !(wcActive && wcPlayer && wcPlayer.audioUnavailable);
+    // A paused player with its frame drawn must not sit under
+    // a stale Buffering overlay.
+    if (paused && wcPlayer.started) setBufferingUI(false);
+  }
   function updateSeekUI() {
     var seek = $('seek');
     var canSeek = seekEnabled() && !seekInFlight && !wcFatal;
@@ -1923,11 +2103,27 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('btnFwd10').disabled = !canSeek;
     seek.max = durationSec != null ? Math.floor(durationSec) : 0;
     $('timeDur').textContent = durationSec != null ? fmtDur(durationSec) : (isLiveStream ? 'Live' : '–:––');
+    var pos = scrubbing ? (Number(seek.value) || 0) : currentPosition();
     if (!scrubbing) {
-      var pos = currentPosition();
       seek.value = Math.floor(pos);
       $('timeNow').textContent = fmtDur(pos);
     }
+    // Remaining time, always beside the duration.
+    $('timeRemain').textContent = (durationSec != null && !isLiveStream)
+      ? '−' + fmtDur(Math.max(0, durationSec - pos)) : '';
+    // Disabled controls say why, in visible text where the
+    // cluster has room (seek note) and title/aria elsewhere.
+    var seekReason = '';
+    if (cur && !canSeek && !wcFatal) {
+      if (isLiveStream) seekReason = "Seeking isn't available on live streams — pause to fall behind, then Go live to catch up.";
+      else if (seekInFlight) seekReason = 'Seeking…';
+      else if (durationSec == null) seekReason = "Seeking will be available once this video's length is known.";
+    }
+    $('seekNote').textContent = seekReason;
+    seek.title = canSeek ? 'Seek' : seekReason;
+    seek.setAttribute('aria-label', canSeek ? 'Seek' : 'Seek — ' + seekReason);
+    $('btnBack10').title = canSeek ? 'Back 10 seconds' : seekReason;
+    $('btnFwd10').title = canSeek ? 'Forward 10 seconds' : seekReason;
     ytProgressRecord(false);
     var pb = $('npPause');
     if (pb) {
@@ -1939,7 +2135,37 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // the live edge and resume picks up where you left off. An
       // ended live stream has nothing to resume, so it disables.
       pb.disabled = wcFatal || !(wcActive && wcPlayer) || (wcEnded && isLiveStream);
+      pb.title = wcFatal ? 'Playback failed — use Retry or Back'
+        : !(wcActive && wcPlayer) ? 'Loading…'
+        : (wcEnded && isLiveStream) ? 'The stream has ended' : '';
     }
+    // Live behind indicator + Go live.
+    var behind = liveBehindSec();
+    var behindEl = $('liveBehind'), goLive = $('btnGoLive');
+    if (isLiveStream && cur && !wcEnded && liveAnchor) {
+      behindEl.hidden = false;
+      behindEl.textContent = behind > 5
+        ? '−' + fmtDur(behind) + ' behind live · plus ~15–20s stream delay'
+        : 'At live edge · ~15–20s stream delay';
+      goLive.hidden = !(behind > 10);
+    } else {
+      behindEl.hidden = true;
+      goLive.hidden = true;
+    }
+    // Status line: buffered-ahead seconds + actual resolution
+    // (demuxed track height, so a quality change updates it;
+    // stream-info height until the track reports).
+    var bufEl = $('npBuffered'), resEl = $('npRes');
+    if (wcActive && wcPlayer) {
+      bufEl.textContent = 'Buffered ' + Math.round(wcPlayer.bufferedAhead()) + 's';
+      var st = wcPlayer.stats ? wcPlayer.stats() : {};
+      var h = st.height || null;
+      if (!h && wcInfo) {
+        var vt = (wcInfo.tracks || []).filter(function (t) { return t.kind === 'video' || t.kind === 'av'; })[0];
+        if (vt) h = vt.height;
+      }
+      resEl.textContent = h ? h + 'p' : '';
+    } else { bufEl.textContent = ''; resEl.textContent = ''; }
     var bf = $('bufFill'), bp = $('bufPlay');
     if (bf && bp) {
       if (wcActive && wcPlayer && !isLiveStream && durationSec) {
@@ -1951,6 +2177,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         bp.style.left = bs + '%';
       } else { bf.style.display = 'none'; bp.style.display = 'none'; }
     }
+    refreshPlaybackState();
     updateCcOverlay();
   }
   setInterval(updateSeekUI, 250);
@@ -1958,18 +2185,25 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (wcFatal || !seekEnabled()) return;
     wcEnded = false; // seeking back from the end revives Resume
     var t = Math.max(0, Math.min(Number(target) || 0, Math.max(0, durationSec - 0.3)));
+    hideResumeChip();
     if (wcInfo && wcInfo.seekMode === 'restart' && cur) {
       // Remuxed Jellyfin stream: no byte ranges to jump within, so
       // restart playback at the target (the server re-pipes from
-      // there). Same restart the audio picker uses.
-      startPlayback(cur, t, 'replace');
+      // there). Same restart the audio picker uses. Paused
+      // survives the restart (#11).
+      startPlayback(cur, t, 'replace', { paused: wasPausedForRestart() });
       return;
     }
     if (wcActive && wcPlayer) {
       // In-player seek: the feed jumps to the nearest keyframe and
-      // re-primes from there — no restart, no reload.
+      // re-primes from there — no restart, no reload. The player
+      // preserves paused itself and draws the target frame
+      // while paused; pendingSeekLabel keeps the state honest
+      // until buffering clears.
+      pendingSeekLabel = 'Seeking to ' + fmtDur(t) + '…';
       wcPlayer.seekTo(t);
-      $('npState').textContent = 'Seeking to ' + fmtDur(t) + '…';
+      setBufferingUI(true, pendingSeekLabel);
+      refreshPlaybackState();
       updateSeekUI();
       // Post-seek diagnostic snapshot, same shape as the load-time
       // beacons: proves whether playback resumed after a skip.
@@ -2058,11 +2292,26 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     teardownStreams();
     clearPlaybackError();
     wcEnded = false; pauseOnLoad = !!(opts && opts.paused);
+    pendingSeekLabel = null;
+    stateOverride = null;
+    liveAnchor = null;
+    hideResumeChip();
+    showWatchNotice('');
+    // Clear the previous video's last frame immediately: a new
+    // playback loads over black, never over the old picture.
+    try {
+      var cctx = nc.getContext('2d');
+      cctx.fillStyle = '#000';
+      cctx.fillRect(0, 0, nc.width, nc.height);
+    } catch (e) {}
     cur = it; curId = it.id;
     // Quality only steers the YouTube stream-info; Jellyfin
     // ignores it, so changing it there full-restarted the stream
-    // for zero effect. Hide the selector for Jellyfin playback.
+    // for zero effect. Hide the selector (and its label) for
+    // Jellyfin playback.
     $('qualityWatch').hidden = it.provider === 'jellyfin';
+    $('qualityLabel').hidden = it.provider === 'jellyfin';
+    $('qualityNote').textContent = '';
     durationSec = (typeof it.duration === 'number' && it.duration > 0) ? it.duration : null;
     isLiveStream = !!(it.isLive || it.live);
     baseTimeSec = Math.max(0, Number(startSec) || 0);
@@ -2084,8 +2333,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       : (it.channel || '');
     npCh.className = 'watchchannel' + (curChannelId ? ' link' : '');
     npCh.onclick = curChannelId ? function () { openChannel(curChannelId, curChannelName, true); } : null;
-    $('npState').textContent = pauseOnLoad ? 'Paused'
+    // The load sentence persists through stream-info + first
+    // frame (startWCPlayback/onBuffering reuse it): a resume
+    // says "Resuming at M:SS…" the whole way, not "Starting…".
+    loadLabel = (opts && opts.label) ? opts.label
+      : pauseOnLoad ? (baseTimeSec > 0 ? 'Paused at ' + fmtDur(baseTimeSec) : 'Paused')
+      : (opts && opts.resumeAt > 0) ? 'Resuming at ' + fmtDur(opts.resumeAt) + '…'
       : baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…';
+    $('npState').textContent = loadLabel;
+    if (opts && opts.resumeAt > 0 && it.provider !== 'jellyfin') showResumeChip(opts.resumeAt);
     updateSeekUI();
 
     // Details panel (YouTube): stats, description, chapters, and —
@@ -2210,9 +2466,35 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // untrusted input). Dedup by timestamp+author+text: a re-seed
   // (e.g. after a server restart) replays messages already shown.
   var liveChatTimer = null, liveChatCont = null, liveChatVid = null, liveChatVisible = true, liveChatSeen = null;
+  var liveChatUnseen = 0, liveChatHiddenAt = null, liveChatHasMsgs = false;
+  function liveChatPill() {
+    var pill = $('liveChatNew');
+    if (!pill) return;
+    pill.hidden = !(liveChatUnseen > 0 && liveChatVisible);
+    $('liveChatNewText').textContent = liveChatUnseen === 1
+      ? '1 new message' : liveChatUnseen + ' new messages';
+  }
+  function liveChatNearBottom(list) {
+    return list.scrollHeight - list.scrollTop - list.clientHeight < 140;
+  }
+  // A note that lives IN the list (replacing the eternal
+  // "Loading live chat…" when chat is off/unavailable), or
+  // appended under existing history so read messages survive.
+  function liveChatListNote(text) {
+    var list = $('liveChatList');
+    if (!list) return;
+    var note = list.querySelector('.vcnote');
+    if (note) note.remove();
+    var div = document.createElement('div');
+    div.className = liveChatHasMsgs ? 'lc-gap' : 'vcnote';
+    div.textContent = text;
+    list.appendChild(div);
+  }
   function liveChatStop() {
     if (liveChatTimer) { clearInterval(liveChatTimer); liveChatTimer = null; }
     liveChatCont = null; liveChatVid = null;
+    liveChatUnseen = 0; liveChatHiddenAt = null; liveChatHasMsgs = false;
+    liveChatPill();
     var box = $('liveChatBox'); if (box) box.hidden = true;
   }
   // The stream ended: stop polling, but keep the panel and its
@@ -2222,18 +2504,21 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function liveChatEnded() {
     if (liveChatTimer) { clearInterval(liveChatTimer); liveChatTimer = null; }
     liveChatCont = null; liveChatVid = null;
+    liveChatUnseen = 0; liveChatPill();
     var box = $('liveChatBox'); if (box) box.hidden = false;
     $('liveChatNote').textContent = 'Stream ended — chat history above.';
   }
   function liveChatRender(msgs) {
     var list = $('liveChatList'); if (!list) return;
     var note = list.querySelector('.vcnote'); if (note) note.remove();
-    var nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 140;
-    var first = !list.children.length;
+    var nearBottom = liveChatNearBottom(list);
+    var first = !liveChatHasMsgs;
+    var added = 0;
     (msgs || []).forEach(function (m) {
       var key = (m.timestamp || 0) + '|' + (m.author || '') + '|' + (m.text || '');
       if (liveChatSeen.has(key)) return;
       liveChatSeen.add(key);
+      added++;
       var row = document.createElement('div'); row.className = 'vcomment';
       var av = document.createElement('div'); av.className = 'vav';
       if (m.avatar) { var im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = m.avatar; av.appendChild(im); }
@@ -2254,11 +2539,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       list.appendChild(row);
     });
     while (list.children.length > 200) list.removeChild(list.firstChild);
-    if (!list.children.length) {
+    if (added) liveChatHasMsgs = true;
+    if (!liveChatHasMsgs) {
       list.innerHTML = '<div class="vcnote">No messages yet — chat is quiet right now.</div>';
     } else if (first || nearBottom) {
       list.scrollTop = list.scrollHeight;
+      liveChatUnseen = 0;
+    } else if (added) {
+      // Reading history: don't yank the scroll; offer the pill.
+      liveChatUnseen += added;
     }
+    liveChatPill();
   }
   function liveChatFetch(cont) {
     if (!liveChatVid) return;
@@ -2268,28 +2559,40 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (!d.ok) {
         // A failed poll (e.g. a stale continuation after the server
         // restarted) re-seeds on the next tick instead of spinning
-        // on the dead continuation.
+        // on the dead continuation. Before any messages land the
+        // note goes in the list itself (never eternal Loading);
+        // with history on screen, keep it and note in the head.
         liveChatCont = null;
-        $('liveChatNote').textContent = 'Chat unavailable.';
+        if (liveChatHasMsgs) $('liveChatNote').textContent = 'Chat unavailable — retrying…';
+        else liveChatListNote('Chat unavailable right now — retrying…');
         return;
       }
       if (!d.chatEnabled) {
-        $('liveChatNote').textContent = d.detail || 'Live chat is turned off for this stream.';
+        var offText = d.detail || 'Live chat is turned off for this stream.';
+        $('liveChatNote').textContent = '';
+        liveChatListNote(offText);
         if (liveChatTimer) { clearInterval(liveChatTimer); liveChatTimer = null; }
         return;
       }
       $('liveChatNote').textContent = '';
       if (d.nextContinuation) liveChatCont = d.nextContinuation;
       liveChatRender(d.messages);
-    }).catch(function () { /* next poll retries */ });
+    }).catch(function () {
+      // Next poll retries; say so in the list if nothing has
+      // landed yet instead of spinning on Loading forever.
+      if (liveChatVid && !liveChatHasMsgs) liveChatListNote('Chat unavailable right now — retrying…');
+    });
   }
   function startLiveChat(videoId) {
     liveChatStop();
     liveChatVid = videoId; liveChatCont = null; liveChatVisible = true; liveChatSeen = new Set();
+    liveChatUnseen = 0; liveChatHiddenAt = null; liveChatHasMsgs = false;
     $('liveChatList').innerHTML = '<div class="vcnote">Loading live chat…</div>';
+    $('liveChatList').hidden = false;
     $('liveChatNote').textContent = '';
     $('liveChatBox').hidden = false;
     $('liveChatToggle').textContent = 'Hide chat';
+    liveChatPill();
     liveChatFetch(null);
     liveChatTimer = setInterval(function () { if (liveChatVisible) liveChatFetch(liveChatCont); }, 5000);
   }
@@ -2374,6 +2677,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('playErrorMsg').textContent = msg;
     $('playError').hidden = false;
     setBufferingUI(false);
+    hideResumeChip();
+    $('soundBtn').hidden = true;
+    $('scrubReadout').hidden = true;
     $('npState').textContent = msg;
     updateSeekUI();
   }
@@ -2396,8 +2702,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
   function startWCPlayback(it, token) {
     wcActive = true; wcFirstFrame = false;
-    $('npState').textContent = 'Starting…';
-    setBufferingUI(true, 'Buffering…');
+    // loadLabel owns the state + overlay through the load:
+    // "Resuming at 3:20…" is never overwritten by Starting….
+    $('npState').textContent = loadLabel;
+    setBufferingUI(true, loadLabel);
     var url = it.provider === 'jellyfin'
       ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
       : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('qualityWatch').value);
@@ -2414,9 +2722,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (info.live) {
         isLiveStream = true;
         $('liveBadge').hidden = false;
+        // Labelled up front: a live quality change restarts
+        // the pipe at the edge; it never silently jumps.
+        $('qualityNote').textContent = 'Changing quality on live jumps back to the live edge.';
         startLiveChat(it.id);
       } else {
         $('liveBadge').hidden = true;
+        $('qualityNote').textContent = '';
       }
       if (it.provider === 'jellyfin' && info.streams) {
         // Present Jellyfin's own audio/subtitle streams in the watch
@@ -2448,22 +2760,38 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       var p = new WCPlayer(nc, {
         onFirstFrame: function () {
           if (token !== playSeq || wcFatal) return;
+          // Fires for the paused target frame too (paused
+          // load/seek draws it), so state settles to Paused
+          // with the frame on screen, buffering cleared.
+          var wasFirst = !wcFirstFrame;
           wcFirstFrame = true;
           seekInFlight = false;
+          pendingSeekLabel = null;
           setBufferingUI(false);
-          $('npState').textContent = (wcPlayer && wcPlayer.paused) ? 'Paused' : 'Playing';
+          if (isLiveStream && wasFirst && !liveAnchor) {
+            liveAnchor = { wall: Date.now(), pos: p.position() };
+          }
+          refreshPlaybackState();
           updateSeekUI();
         },
         onBuffering: function (b) {
           if (token !== playSeq || wcFatal) return;
-          setBufferingUI(b, 'Buffering…');
-          if (b && !(wcPlayer && wcPlayer.paused)) $('npState').textContent = 'Buffering…';
-          else if (wcFirstFrame) $('npState').textContent = (wcPlayer && wcPlayer.paused) ? 'Paused' : 'Playing';
+          if (!b) pendingSeekLabel = null;
+          // Overlay label: the load/seek sentence while that
+          // is what is happening, plain Buffering for a stall.
+          setBufferingUI(b, !wcFirstFrame ? loadLabel
+            : pendingSeekLabel ? pendingSeekLabel : 'Buffering…');
+          refreshPlaybackState();
+        },
+        onAudioState: function () {
+          if (token !== playSeq || wcFatal) return;
+          refreshPlaybackState();
         },
         onEnded: function () {
           if (token !== playSeq || wcFatal) return;
           wcEnded = true;
           ytProgressClear();
+          hideResumeChip();
           setBufferingUI(false);
           // For live, both feeds ending means the stream itself
           // ended (EXT-X-ENDLIST on the playlist); the pipe does not
@@ -2489,8 +2817,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // keyframe. Position then reads honestly from there.
       var loadStart = (info.seekMode === 'restart' && typeof info.timeOffset === 'number')
         ? info.timeOffset : baseTimeSec;
-      p.load(info, loadStart);
-      if (pauseOnLoad && !wcFatal) { p.pause(); $('npState').textContent = 'Paused'; updateSeekUI(); }
+      // Paused loads paused inside the player: no audible
+      // blip, no autoplay race, target frame still drawn.
+      p.load(info, loadStart, { paused: pauseOnLoad });
+      refreshPlaybackState();
+      updateSeekUI();
       // Stall diagnostics: snapshot the player's internals a few
       // seconds in, so a play that never starts can be told apart
       // (no bytes / no samples / no decode) from the server logs.
@@ -2544,7 +2875,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var now = performance.now();
         if (now - wcFpsAt >= 1000) {
           var st = wcPlayer.stats();
-          $('npFps').textContent = Math.round((st.framesRendered - wcFpsCount) * 1000 / (now - wcFpsAt)) + ' FPS';
+          // Labelled, and paused/ended reads as a dash — a
+          // bare "0 FPS" while paused looks like failure.
+          $('npFps').textContent = (wcPlayer.paused || wcEnded || !wcPlayer.started)
+            ? 'Frame rate —' + (wcEnded ? ' (ended)' : wcPlayer.paused ? ' (paused)' : '')
+            : 'Frame rate ' + Math.round((st.framesRendered - wcFpsCount) * 1000 / (now - wcFpsAt)) + ' FPS';
           wcFpsCount = st.framesRendered; wcFpsAt = now;
         }
         if (now - hbAt >= 30000) {
@@ -2579,9 +2914,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           speedBytes = total; speedAt = now;
           var el = $('npSpeed');
           if (el) {
-            el.textContent = speedEma >= 1048576
-              ? '↓ ' + (speedEma / 1048576).toFixed(1) + ' MB/s'
-              : '↓ ' + Math.round(speedEma / 1024) + ' KB/s';
+            el.textContent = 'Download ↓ ' + (speedEma >= 1048576
+              ? (speedEma / 1048576).toFixed(1) + ' MB/s'
+              : Math.round(speedEma / 1024) + ' KB/s');
           }
         }
       }, 500);
@@ -2597,6 +2932,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         jfSessionExpired();
         setBufferingUI(false);
         clearPlaybackError();
+        stateOverride = JF_EXPIRED_MSG;
         $('npState').textContent = JF_EXPIRED_MSG;
         var top = navTop();
         if (top) navVisibility(top);
@@ -2616,6 +2952,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     clearPlaybackError();
     var as = $('audioSel');
     if (as) { as.hidden = true; as.innerHTML = ''; as.onchange = null; }
+    var al = $('audioLabel');
+    if (al) al.hidden = true;
+    var sb = $('soundBtn');
+    if (sb) sb.hidden = true;
+    var an = $('audioNotice');
+    if (an) an.hidden = true;
     resetCaptions();
   }
 
@@ -2627,19 +2969,21 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var sel = $('audioSel');
     sel.innerHTML = '';
     var auds = (info.streams && info.streams.audio) || [];
-    if (auds.length < 2) { sel.hidden = true; return; }
+    if (auds.length < 2) { sel.hidden = true; $('audioLabel').hidden = true; return; }
     auds.forEach(function (a) {
       var o = document.createElement('option');
       o.value = a.index;
-      o.textContent = 'Audio: ' + a.title;
+      o.textContent = a.title;
       sel.appendChild(o);
     });
     var curIdx = it.jfAudioIndex != null ? it.jfAudioIndex
       : (auds.filter(function (a) { return a.isDefault; })[0] || auds[0]).index;
     sel.value = String(curIdx);
     sel.hidden = false;
+    $('audioLabel').hidden = false;
     sel.onchange = function () {
       var pos = currentPosition();
+      var wasPaused = wasPausedForRestart();
       var nit = Object.assign({}, cur, { jfAudioIndex: parseInt(sel.value, 10) });
       // Remember the subtitle choice across the restart too.
       var ccSel = $('ccLang');
@@ -2647,7 +2991,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var tr = wcInfo.captions.filter(function (t) { return ccTrackKey(t) === ccSel.value; })[0];
         if (tr && tr.jfIndex != null) nit.jfSubIndex = tr.jfIndex;
       }
-      startPlayback(nit, pos, 'replace');
+      // Paused survives the audio switch (#11).
+      startPlayback(nit, pos, 'replace', { paused: wasPaused });
     };
   }
 
@@ -2761,8 +3106,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var btn = $('btnCC'), sel = $('ccLang');
     ccCues = null; ccEnabled = false; ccLastText = null; ccLoading = false; ccFailed = false;
     btn.setAttribute('aria-pressed', 'false');
-    if (!tracks.length) { btn.disabled = true; sel.hidden = true; sel.innerHTML = ''; ccRenderOffset(); updateCcOverlay(); return; }
+    if (!tracks.length) {
+      // Disabled CC says why, visibly and in title/aria.
+      btn.disabled = true;
+      btn.title = 'No captions for this video';
+      btn.setAttribute('aria-label', 'Captions — none for this video');
+      $('ccNote').textContent = 'No captions for this video';
+      sel.hidden = true; sel.innerHTML = ''; ccRenderOffset(); updateCcOverlay(); return;
+    }
     btn.disabled = false;
+    btn.title = 'Toggle captions';
+    btn.setAttribute('aria-label', 'Toggle captions');
+    $('ccNote').textContent = '';
     sel.innerHTML = '';
     tracks.forEach(function (tr) {
       var o = document.createElement('option');
@@ -2858,10 +3213,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var ov = $('ccOverlay');
     if (ov) { ov.hidden = true; ov.textContent = ''; }
     var btn = $('btnCC'), sel = $('ccLang');
-    if (btn) { btn.disabled = true; btn.setAttribute('aria-pressed', 'false'); }
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-pressed', 'false'); btn.title = 'Captions load with the video'; }
     if (sel) { sel.hidden = true; sel.innerHTML = ''; }
     var ow = $('ccOffsetWrap');
     if (ow) ow.hidden = true;
+    var cn = $('ccNote');
+    if (cn) cn.textContent = '';
   }
   $('ccOffMinus').onclick = function () { ccNudgeOffset(-0.5); };
   $('ccOffPlus').onclick = function () { ccNudgeOffset(0.5); };
@@ -2897,7 +3254,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!it.provider || it.provider === 'youtube') {
       var saved = ytProgress[it.id];
       if (saved && saved.pos > 15 && saved.dur && saved.pos < saved.dur - 30) {
-        startPlayback(it, saved.pos, navMode, opts);
+        // resumeAt drives the persistent "Resuming at M:SS…"
+        // load label + the transient Start-over chip.
+        startPlayback(it, saved.pos, navMode,
+          Object.assign({}, opts, { resumeAt: saved.pos }));
         return;
       }
     }
@@ -2912,6 +3272,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     playSeq++;
     teardownStreams();
     wcEnded = false; pauseOnLoad = false;
+    pendingSeekLabel = null; liveAnchor = null;
+    hideResumeChip();
+    $('scrubReadout').hidden = true;
+    $('tapGlyph').hidden = true;
     cur = null; curId = null;
     durationSec = null; isLiveStream = false;
     baseTimeSec = 0; seekInFlight = false; scrubbing = false;
@@ -2919,7 +3283,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     updateSeekUI();
   }
 
-  function togglePause() {
+  function showTapGlyph(pausedNow) {
+    var g = $('tapGlyph');
+    if (!g) return;
+    g.innerHTML = pausedNow ? ICONS.pause : ICONS.play;
+    g.hidden = false;
+    if (tapGlyphTimer) clearTimeout(tapGlyphTimer);
+    tapGlyphTimer = setTimeout(function () { g.hidden = true; }, 650);
+  }
+  function togglePause(fromCanvas) {
     if (wcFatal) return; // the error overlay owns the state; Retry/Back only
     if (wcEnded && !isLiveStream && cur) {
       // Replay from zero. Clear the saved resume position first
@@ -2928,55 +3300,224 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // end, and drop any stale resumeSec on the item itself.
       ytProgressClear();
       if (cur.resumeSec != null) cur.resumeSec = 0;
+      if (fromCanvas) showTapGlyph(false);
       startPlayback(cur, 0, 'replace');
       return;
     }
+    if (wcEnded && isLiveStream) return;
     if (wcActive && wcPlayer) {
       // A real pause: the fetch keeps buffering into the sample
       // queues, resume is instant, nothing restarts.
-      if (wcPlayer.paused) { wcPlayer.play(); $('npState').textContent = 'Playing'; }
-      else { wcPlayer.pause(); $('npState').textContent = 'Paused'; }
+      if (wcPlayer.paused) wcPlayer.play();
+      else wcPlayer.pause();
+      if (fromCanvas) showTapGlyph(wcPlayer.paused);
       ytProgressRecord(true);
+      refreshPlaybackState();
       updateSeekUI();
+    } else if (cur) {
+      // Still loading (stream-info in flight): flip the
+      // pause-on-load intent so the tap is honoured when the
+      // player arrives instead of autoplaying past it.
+      pauseOnLoad = !pauseOnLoad;
+      loadLabel = pauseOnLoad
+        ? (baseTimeSec > 0 ? 'Paused at ' + fmtDur(baseTimeSec) : 'Paused')
+        : (baseTimeSec > 0 ? 'Seeking to ' + fmtDur(baseTimeSec) + '…' : 'Buffering…');
+      setBufferingUI(true, loadLabel);
+      if (fromCanvas) showTapGlyph(pauseOnLoad);
+      refreshPlaybackState();
     }
   }
 
-  $('npPause').onclick = togglePause;
+  $('npPause').onclick = function () { togglePause(false); };
+  // Canvas tap toggles pause/resume with a brief glyph. When
+  // sound is blocked, the tap resumes sound instead — pausing
+  // a frozen-clock stream would be the dishonest outcome.
+  $('canvasWrap').onclick = function (e) {
+    if (!cur || wcFatal) return;
+    var t = e.target;
+    if (t.closest && t.closest('button, select, input, #playError')) return;
+    if (wcActive && wcPlayer && !wcPlayer.paused && playerAudioState() === 'suspended') {
+      wcPlayer.resumeAudio().then(function () { refreshPlaybackState(); updateSeekUI(); });
+      return;
+    }
+    togglePause(true);
+  };
+  $('soundBtn').onclick = function () {
+    if (wcActive && wcPlayer) {
+      wcPlayer.resumeAudio().then(function (st) {
+        refreshPlaybackState();
+        updateSeekUI();
+        if (st === 'suspended') showWatchNotice('Sound is still blocked — tap the video or press Resume.');
+      });
+    }
+  };
+  $('btnGoLive').onclick = function () {
+    if (!cur || !isLiveStream || wcEnded) return;
+    // Explicit jump to the edge; Go live means play, even
+    // from paused. The label says what is happening.
+    startPlayback(cur, 0, 'replace', { label: 'Jumping to live edge…' });
+  };
+  $('btnStartOver').onclick = function () {
+    if (!cur) return;
+    var wasPaused = wasPausedForRestart();
+    hideResumeChip();
+    startPlayback(cur, 0, 'replace', { paused: wasPaused });
+    // Clear AFTER startPlayback: its teardown records the old
+    // position, and clearing first would let that record
+    // resurrect the resume point. The new load is at 0, so
+    // nothing re-records until playback passes 5s.
+    ytProgressClear();
+  };
+  $('btnDiag').onclick = function () {
+    diagOpen = !diagOpen;
+    $('diagRow').hidden = !diagOpen;
+    $('btnDiag').setAttribute('aria-expanded', diagOpen ? 'true' : 'false');
+  };
+  // Fullscreen on the canvas wrapper (glyph/CC/buffering/
+  // tap-for-sound ride along). Unsupported or rejected —
+  // Tesla browser included — gets a plain notice, no throw.
+  function syncFullscreenBtn() {
+    var fs = document.fullscreenElement || document.webkitFullscreenElement;
+    $('btnFullscreen').innerHTML = ICONS.fullscreen + (fs ? ' Exit fullscreen' : ' Fullscreen');
+  }
+  $('btnFullscreen').onclick = function () {
+    var wrap = $('canvasWrap');
+    var fs = document.fullscreenElement || document.webkitFullscreenElement;
+    try {
+      if (fs) {
+        var exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) { var er = exit.call(document); if (er && er.catch) er.catch(function () {}); }
+        return;
+      }
+      var req = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+      if (!req) {
+        showWatchNotice("Fullscreen isn't available in this browser.");
+        return;
+      }
+      var r = req.call(wrap);
+      if (r && r.catch) r.catch(function () {
+        showWatchNotice("Fullscreen isn't available in this browser.");
+      });
+    } catch (e) {
+      showWatchNotice("Fullscreen isn't available in this browser.");
+    }
+  };
+  document.addEventListener('fullscreenchange', syncFullscreenBtn);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenBtn);
+  syncFullscreenBtn();
   $('btnBack').onclick = function () { navBack(); };
   $('logoHome').onclick = function () { goLogoHome(); };
   // Volume persists across sessions; the slider restores on boot
   // and startWCPlayback hands the value to each new player (which
   // now stores it until its gain node exists).
+  var volBeforeMute = 100;
   try {
     var savedVol = parseInt(localStorage.getItem('tdVolume'), 10);
     if (isFinite(savedVol)) $('vol').value = Math.max(0, Math.min(100, savedVol));
+    var savedBeforeMute = parseInt(localStorage.getItem('tdVolumeBeforeMute'), 10);
+    if (isFinite(savedBeforeMute) && savedBeforeMute > 0) volBeforeMute = Math.min(100, savedBeforeMute);
   } catch (e) {}
+  function syncVolumeUI() {
+    var v = Number($('vol').value) || 0;
+    $('volPct').textContent = v + '%';
+    var muted = v === 0;
+    $('btnMute').innerHTML = muted ? ICONS.mute : ICONS.volume;
+    $('btnMute').setAttribute('aria-pressed', muted ? 'true' : 'false');
+    $('btnMute').setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+    $('btnMute').title = muted ? 'Unmute' : 'Mute';
+  }
+  function applyVolume(v) {
+    v = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    $('vol').value = v;
+    try { localStorage.setItem('tdVolume', String(v)); } catch (e) {}
+    if (wcActive && wcPlayer) wcPlayer.setVolume(v / 100);
+    syncVolumeUI();
+  }
+  syncVolumeUI();
   $('vol').oninput = function () {
-    try { localStorage.setItem('tdVolume', String(this.value)); } catch (e) {}
-    if (wcActive && wcPlayer) wcPlayer.setVolume(this.value / 100);
+    if (Number(this.value) > 0) volBeforeMute = Number(this.value);
+    applyVolume(this.value);
+  };
+  $('btnMute').onclick = function () {
+    var v = Number($('vol').value) || 0;
+    if (v > 0) {
+      volBeforeMute = v;
+      try { localStorage.setItem('tdVolumeBeforeMute', String(v)); } catch (e) {}
+      applyVolume(0);
+    } else {
+      applyVolume(volBeforeMute > 0 ? volBeforeMute : 80);
+    }
   };
   $('btnBack10').onclick = function () { seekBy(-10); };
   $('btnFwd10').onclick = function () { seekBy(10); };
   $('seek').oninput = function () {
     scrubbing = true;
-    $('timeNow').textContent = fmtDur(Number(this.value) || 0);
-    if (!wcFatal && seekEnabled()) $('npState').textContent = 'Seek to ' + fmtDur(Number(this.value) || 0);
+    var t = Number(this.value) || 0;
+    $('timeNow').textContent = fmtDur(t);
+    if (durationSec != null) $('timeRemain').textContent = '−' + fmtDur(Math.max(0, durationSec - t));
+    // Big readout over the picture while scrubbing.
+    var ro = $('scrubReadout');
+    ro.textContent = fmtDur(t) + (durationSec != null
+      ? ' / ' + fmtDur(durationSec) + ' · −' + fmtDur(Math.max(0, durationSec - t)) + ' left' : '');
+    ro.hidden = false;
+    refreshPlaybackState();
   };
   $('seek').onchange = function () {
     var target = Number(this.value) || 0;
     scrubbing = false;
+    $('scrubReadout').hidden = true;
     seekTo(target);
   };
 
   // One quality control (in the watch view); changing it restarts
   // the stream at the current position at the new quality.
-  $('qualityWatch').onchange = function () { if (cur && cur.provider !== 'jellyfin') startPlayback(cur, isLiveStream ? 0 : currentPosition(), 'replace'); };
+  // Paused survives (#11). On live the restart lands at the
+  // edge — labelled in the note beside the selector and in
+  // the load sentence, never a silent jump.
+  $('qualityWatch').onchange = function () {
+    if (!cur || cur.provider === 'jellyfin') return;
+    var wasPaused = wasPausedForRestart();
+    if (isLiveStream) {
+      startPlayback(cur, 0, 'replace', {
+        paused: wasPaused,
+        label: wasPaused ? 'Paused at live edge — new quality' : 'Jumping to live edge at new quality…',
+      });
+    } else {
+      startPlayback(cur, currentPosition(), 'replace', { paused: wasPaused });
+    }
+  };
   $('liveChatToggle').onclick = function () {
     liveChatVisible = !liveChatVisible;
     $('liveChatList').hidden = !liveChatVisible;
     $('liveChatToggle').textContent = liveChatVisible ? 'Hide chat' : 'Show chat';
-    if (liveChatVisible) liveChatFetch(liveChatCont);
+    if (!liveChatVisible) {
+      liveChatHiddenAt = Date.now();
+      liveChatPill();
+    } else {
+      // Resume polling immediately (not at the next 5s tick)
+      // and mark the hidden gap in the list: messages from
+      // that window may be missing, never a silent hole.
+      if (liveChatVid && liveChatHiddenAt && Date.now() - liveChatHiddenAt > 10000) {
+        liveChatListNote('Chat was hidden for ' + fmtDur((Date.now() - liveChatHiddenAt) / 1000) +
+          ' — messages from that time may be missing.');
+      }
+      liveChatHiddenAt = null;
+      if (liveChatVid) liveChatFetch(liveChatCont);
+      liveChatPill();
+    }
   };
+  $('liveChatNew').onclick = function () {
+    var list = $('liveChatList');
+    list.scrollTop = list.scrollHeight;
+    liveChatUnseen = 0;
+    liveChatPill();
+  };
+  $('liveChatList').addEventListener('scroll', function () {
+    if (liveChatNearBottom(this) && liveChatUnseen) {
+      liveChatUnseen = 0;
+      liveChatPill();
+    }
+  });
 
   // ---- Tabs + unified search ---------------------------------------
   // One search bar in the header searches whichever tab is active:

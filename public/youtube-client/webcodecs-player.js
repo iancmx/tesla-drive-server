@@ -15,11 +15,18 @@
  *
  * API:
  *   var p = new WCPlayer(canvas, hooks);
- *   hooks: { onFirstFrame(), onEnded(), onError(err), onBuffering(bool) }
- *   p.load(streamInfo, startSec)  — streamInfo as /api/v2 returns it
+ *   hooks: { onFirstFrame(), onEnded(), onError(err),
+ *            onBuffering(bool), onAudioState(state) }
+ *   p.load(streamInfo, startSec, { paused }) — streamInfo as
+ *     /api/v2 returns it; paused loads (and draws the first
+ *     frame) without ever starting the clock
  *   p.play() / p.pause() / p.seekTo(sec) / p.destroy()
  *   p.position() / p.bufferedAhead() / p.setVolume(0..1) / p.stats()
  *   p.paused (bool)
+ *   p.audioState() — 'running' | 'suspended' (context blocked,
+ *     clock frozen: call p.resumeAudio() from a tap) |
+ *     'unavailable' (no audio track/decoder; video continues) |
+ *     'pending' (track not ready yet)
  */
 (function () {
   'use strict';
@@ -416,6 +423,16 @@
     this.endedFired = false;
     this.framesRendered = 0;
     this.buffering = false;
+    // Audio honesty state. audioExpected: the stream-info lists
+    // an audio (or combined av) track. audioTrackReady: the
+    // demuxer reported it. audioUnavailable: definitively no
+    // audible path (no track, no AudioDecoder, unsupported
+    // codec, decoder error, no AudioContext) — set only on a
+    // definitive outcome so the UI never flashes the notice
+    // while the track is still arriving.
+    this.audioExpected = false;
+    this.audioTrackReady = false;
+    this.audioUnavailable = false;
     this.fatal = false; // set by _fatal; freezes all state repainting
     this._raf = 0;
   }
@@ -479,7 +496,17 @@
     return feeds;
   };
 
-  WCPlayer.prototype.load = function (info, startSec) {
+  // Blank the canvas. A new playback must never sit on the
+  // previous video's last frame while it loads.
+  WCPlayer.prototype.clearFrame = function () {
+    this._lastDrawn = null;
+    try {
+      this.ctx2d.fillStyle = '#000';
+      this.ctx2d.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    } catch (e) {}
+  };
+
+  WCPlayer.prototype.load = function (info, startSec, opts) {
     // A new load is the one way out of the fatal freeze (the
     // client normally builds a fresh player per play, but load()
     // on a reused instance must revive it the same way).
@@ -488,6 +515,15 @@
     this.duration = (typeof info.duration === 'number' && info.duration > 0) ? info.duration : null;
     this.pausedPos = Math.max(0, startSec || 0);
     this.dropUntilUs = this.pausedPos * 1e6;
+    this.started = false;
+    this.endedFired = false;
+    this.clearFrame();
+    var kinds = (info.tracks || []).map(function (t) { return t.kind; });
+    this.audioExpected = kinds.indexOf('audio') >= 0 || kinds.indexOf('av') >= 0;
+    this.audioTrackReady = false;
+    // No audio track in the stream at all is a definitive
+    // outcome, known before any bytes arrive.
+    this.audioUnavailable = !this.audioExpected;
     // A resume load starts the feeds at byte 0, but the target is
     // mid-file: once every feed has its init segment cached and its
     // fragment index (so a byte jump is possible), jump straight
@@ -503,11 +539,82 @@
       this.gain = this.audioCtx.createGain();
       this.gain.gain.value = this.volume;
       this.gain.connect(this.audioCtx.destination);
-    } catch (e) { /* clock falls back to performance.now */ }
+      var self = this;
+      this.audioCtx.onstatechange = function () { self._notifyAudioState(); };
+    } catch (e) {
+      // No AudioContext: the clock falls back to performance.now
+      // and video plays, but there is definitively no sound.
+      this.audioCtx = null;
+      this.audioUnavailable = true;
+    }
     this.feeds = this._makeFeeds(info);
     this._raf = requestAnimationFrame(this._render.bind(this));
-    // The user tapped play to get here: start as soon as media flows.
-    this.play();
+    if (opts && opts.paused) {
+      // Paused load (seek/quality/audio restart while paused,
+      // return-from-search): stay paused from the first byte.
+      // The render loop still draws the first frame at the
+      // target so the passenger sees where they are; the clock
+      // never starts until play(). Loading-then-pausing raced
+      // audible playback and lost the paused state on restarts.
+      this.paused = true;
+      if (this.audioCtx && this.audioCtx.state === 'running') {
+        try { this.audioCtx.suspend(); } catch (e) {}
+      }
+      this._notifyAudioState();
+    } else {
+      // The user tapped play to get here: start as soon as media flows.
+      this.paused = true; // play() flips it and resumes the context
+      this.play();
+    }
+  };
+
+  // The audible truth, for the client's state line. 'suspended'
+  // only counts as a problem when the user has NOT paused:
+  // pause() suspends the context on purpose. A suspended
+  // context while "playing" freezes the clock (position is
+  // derived from ctx.currentTime), so the client must say
+  // "tap for sound", never "Playing".
+  WCPlayer.prototype.audioState = function () {
+    if (!this.audioCtx) return 'unavailable';
+    // A suspended context freezes the clock even when there
+    // is no audio decoder — that blocked state outranks
+    // unavailable, or the UI would claim Playing over a
+    // frozen picture. (audioUnavailable stays readable on
+    // the player for the no-audio notice itself.)
+    if (!this.paused && this.audioCtx.state !== 'running') return 'suspended';
+    if (this.audioUnavailable) return 'unavailable';
+    if (!this.audioTrackReady || !this.adec) return 'pending';
+    return this.audioCtx.state === 'running' ? 'running' : 'suspended';
+  };
+
+  WCPlayer.prototype._notifyAudioState = function () {
+    if (this.hooks.onAudioState) {
+      try { this.hooks.onAudioState(this.audioState()); } catch (e) {}
+    }
+  };
+
+  WCPlayer.prototype._audioGone = function () {
+    // Audio loss is survivable — the video clock takes over —
+    // but it is no longer silent about being silent.
+    this.adec = null;
+    if (!this.audioUnavailable) {
+      this.audioUnavailable = true;
+      this._notifyAudioState();
+    }
+  };
+
+  // Resume a blocked context from a user tap. Resolves to the
+  // resulting audioState; a rejected/still-suspended resume
+  // leaves the tap-for-sound affordance up.
+  WCPlayer.prototype.resumeAudio = function () {
+    var self = this;
+    if (!this.audioCtx) return Promise.resolve(this.audioState());
+    var done = function () { self._notifyAudioState(); return self.audioState(); };
+    try {
+      var r = this.audioCtx.resume();
+      if (r && r.then) return r.then(done, done);
+    } catch (e) {}
+    return Promise.resolve(done());
   };
 
   WCPlayer.prototype._abs = function (u) {
@@ -547,22 +654,34 @@
         // of "key frame required" errors until the next keyframe.
         self._needKey = true;
         self._pumpDecoders();
+        self._maybePendingStartSeek();
       }).catch(function (e) { self._decoderFatal(e); });
     } else {
       this.acfg = cfg;
-      if (typeof AudioDecoder === 'undefined') return;
+      this.audioTrackReady = true;
+      // A seek rebuilds decoders from the stored config; a
+      // previously-failed audio path gets a fresh chance, but
+      // the unavailable flag clears only once a decoder is
+      // actually configured (below) — clearing here would
+      // flicker the notice off during every seek rebuild.
+      if (typeof AudioDecoder === 'undefined' || !this.audioCtx) { this._audioGone(); return; }
       var aconfig = { codec: cfg.codec, sampleRate: cfg.sampleRate, numberOfChannels: cfg.channels };
       if (cfg.description) aconfig.description = cfg.description;
       AudioDecoder.isConfigSupported(aconfig).then(function (r) {
-        if (self.destroyed || !r || !r.supported) return;
+        if (self.destroyed) return;
+        // Unsupported audio codec: video keeps playing (this
+        // was never fatal), but the client now says so.
+        if (!r || !r.supported) { self._audioGone(); return; }
         self._closeDecoder('a');
         self.adec = new AudioDecoder({
           output: function (data) { self._onAudioData(data); },
-          error: function () { /* audio loss is survivable: video clock takes over */ self.adec = null; },
+          error: function () { self._audioGone(); },
         });
-        self.adec.configure(aconfig);
+        try { self.adec.configure(aconfig); } catch (e) { self._audioGone(); return; }
+        self.audioUnavailable = false;
+        self._notifyAudioState();
         self._pumpDecoders();
-      }).catch(function () {});
+      }).catch(function () { if (!self.destroyed) self._audioGone(); });
     }
   };
 
@@ -576,12 +695,19 @@
     if (this._chase && chunk.timestamp < (this._chase.target - 1) * 1e6) return;
     if (kind === 'video') this.vQueue.push(chunk); else this.aQueue.push(chunk);
     this._pumpDecoders();
-    // Fire a pending resume jump as soon as it is possible: every
-    // feed has its init segment and fragment index, and the video
-    // decoder exists (so the seek doesn't stack onto a still-pending
-    // decoder rebuild). If the conditions never arrive, playback
-    // proceeds as before (decode-drop from 0) — the fix can only
-    // make the start faster, never slower.
+    this._maybePendingStartSeek();
+  };
+
+  // Fire a pending resume jump as soon as it is possible: every
+  // feed has its init segment and fragment index, and the video
+  // decoder exists (so the seek doesn't stack onto a still-pending
+  // decoder rebuild). Checked on chunk arrival AND on decoder
+  // readiness — media can arrive in a few large batches before
+  // isConfigSupported resolves, and a chunk-only check would
+  // then never fire. If the conditions never arrive, playback
+  // proceeds as before (decode-drop from 0) — the fix can only
+  // make the start faster, never slower.
+  WCPlayer.prototype._maybePendingStartSeek = function () {
     if (this._pendingStartSeek != null && this.vdec && this.feeds.length && this.feeds.every(function (f) { return f.initDone && f.fragments && f.fragments.length; })) {
       var t = this._pendingStartSeek;
       this._pendingStartSeek = null;
@@ -638,7 +764,13 @@
     while (this.vdec && this.vdec.state === 'configured' && this.vdec.decodeQueueSize < 8 && this.vFeedIdx < this.vQueue.length) {
       if (this.frames.length >= 60) break;
       var c = this.vQueue[this.vFeedIdx];
-      if (this.started && c.timestamp > posUs + 3e6) break;
+      // While paused (load or seek), decode only far enough to
+      // draw the target frame: an ungated paused seek decoded
+      // minutes of media into the frame/audio buffers. The
+      // pre-start window is wider (10s) because restart/HLS
+      // streams can start a few seconds past the nominal
+      // target; the playing window stays 3s.
+      if ((this.started || this.paused) && c.timestamp > posUs + (this.started ? 3e6 : 10e6)) break;
       this.vFeedIdx++;
       if (this._needKey) {
         if (c.type !== 'key') continue; // wait for a keyframe to open the fresh decoder
@@ -652,10 +784,10 @@
     // cursor rather than trying to un-schedule sources.
     while (this.adec && this.adec.state === 'configured' && this.adec.decodeQueueSize < 16 && this.aFeedIdx < this.aQueue.length) {
       var ac = this.aQueue[this.aFeedIdx];
-      if (this.started && ac.timestamp > posUs + 2.5e6) break;
+      if ((this.started || this.paused) && ac.timestamp > posUs + (this.started ? 2.5e6 : 10e6)) break;
       this.aFeedIdx++;
       this._fedA = (this._fedA || 0) + 1;
-      try { this.adec.decode(new EncodedAudioChunk(ac)); } catch (e) { this.adec = null; break; }
+      try { this.adec.decode(new EncodedAudioChunk(ac)); } catch (e) { this._audioGone(); break; }
     }
     // Trim consumed chunks well behind the playhead.
     var cutUs = posUs - 10e6;
@@ -762,14 +894,29 @@
   };
 
   WCPlayer.prototype.bufferedAhead = function () {
-    return Math.max(0, this._queueAheadSec());
+    // Playable picture ahead of the playhead: the VIDEO queue
+    // tail. The audio queue parses to end-of-file within
+    // seconds on VOD, so a max-of-both figure claimed hundreds
+    // of buffered seconds that could not be watched.
+    if (this.vQueue.length) {
+      var last = this.vQueue[this.vQueue.length - 1];
+      return Math.max(0, last.timestamp / 1e6 - this.position());
+    }
+    return 0;
   };
 
   WCPlayer.prototype.play = function () {
     if (this.destroyed || this.fatal || !this.paused) return;
     this.paused = false;
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      try { this.audioCtx.resume(); } catch (e) {}
+      // May stay suspended (autoplay policy): the clock then
+      // stays frozen and audioState() reports 'suspended' so
+      // the client can offer tap-for-sound instead of lying
+      // about Playing. onstatechange notifies either way.
+      try {
+        var r = this.audioCtx.resume();
+        if (r && r.catch) r.catch(function () {});
+      } catch (e) {}
     }
     if (this.started) {
       // Resume the clock from the frozen position.
@@ -779,6 +926,7 @@
       this._scheduleAudio();
     }
     this._pumpDecoders();
+    this._notifyAudioState();
   };
 
   WCPlayer.prototype.pause = function () {
@@ -790,6 +938,7 @@
       // mid-flight; resume() picks them up sample-accurately.
       try { this.audioCtx.suspend(); } catch (e) {}
     }
+    this._notifyAudioState();
   };
 
   WCPlayer.prototype.seekTo = function (sec) {
@@ -864,8 +1013,18 @@
     }
     // (On the from-zero fallback path the fresh feeds re-report their
     // tracks, which reconfigures the decoders then.)
-    if (!wasPaused) this.paused = false;
+    // Paused stays paused across the seek — explicitly, both
+    // ways. The render loop draws the target frame while
+    // paused and clears buffering; resume continues from the
+    // seeked position. A playing seek keeps playing (or stays
+    // in tap-for-sound if the context is blocked).
+    this.paused = wasPaused;
+    if (wasPaused && this.audioCtx && this.audioCtx.state === 'running') {
+      try { this.audioCtx.suspend(); } catch (e) {}
+    }
+    this._lastDrawn = null;
     this._setBuffering(true);
+    this._pumpDecoders();
   };
 
   WCPlayer.prototype._clearChase = function () {
@@ -917,7 +1076,17 @@
   };
 
   WCPlayer.prototype.stats = function () {
-    return { framesRendered: this.framesRendered };
+    return {
+      framesRendered: this.framesRendered,
+      // Actual decoded dimensions from the demuxed track —
+      // what is really on screen, not what was requested.
+      width: this.vcfg ? this.vcfg.width : null,
+      height: this.vcfg ? this.vcfg.height : null,
+      bufferedAhead: this.bufferedAhead(),
+      audioState: this.audioState(),
+      paused: this.paused,
+      started: this.started,
+    };
   };
 
   WCPlayer.prototype._closeDecoder = function (which) {
@@ -930,8 +1099,20 @@
     if (this.endedFired || this.destroyed || this.fatal) return;
     var feedsDone = this.feeds.every(function (f) { return f.ended; });
     if (!feedsDone || !this.started) return;
-    if (this.vFeedIdx < this.vQueue.length || this.frames.length) return;
-    if (this.duration != null && this.position() < this.duration - 1.5) return;
+    if (this.vFeedIdx < this.vQueue.length) return;
+    var pos = this.position();
+    if (this.duration != null && pos < this.duration - 1.5) return;
+    // The renderer retains the final frame in this.frames (the
+    // canvas keeps showing it), so a frames.length guard here
+    // meant onEnded could never fire. Ended is: feeds done,
+    // queue drained, and the clock has reached the last frame
+    // (live: no duration, so the last frame is the marker;
+    // paused-behind-live correctly waits until resume catches
+    // up to it).
+    if (this.frames.length) {
+      var lastTs = this.frames[this.frames.length - 1].timestamp / 1e6;
+      if (pos < lastTs - 0.05 && !(this.duration != null && pos >= this.duration - 1.5)) return;
+    }
     this.endedFired = true;
     this.paused = true;
     this.pausedPos = this.position();
@@ -948,7 +1129,48 @@
   WCPlayer.prototype._render = function () {
     if (this.destroyed || this.fatal) return;
     this._raf = requestAnimationFrame(this._render.bind(this));
-    if (this.paused) return;
+    if (this.paused) {
+      // Paused load/seek: decode-and-draw the target frame
+      // while staying paused. The old early-return left the
+      // previous frame (or black) under a permanent
+      // "Buffering…" overlay — the frame was decoded and
+      // queued, just never drawn, and buffering never cleared.
+      if (!this.started) {
+        if (this.frames.length) {
+          var pf = this.frames[0];
+          this.started = true;
+          this.clockBaseMedia = pf.timestamp / 1e6;
+          this.clockBaseCtx = this._nowSec();
+          this._nextAudioCtx = null;
+          // Resume continues from the frame actually shown
+          // (the first at/after the target), not a stale seek
+          // target behind it.
+          this.pausedPos = this.clockBaseMedia;
+          try {
+            this.ctx2d.drawImage(pf, 0, 0, this.canvas.width, this.canvas.height);
+            this.framesRendered++;
+            this._lastDrawn = pf;
+          } catch (e) {}
+          this._setBuffering(false);
+          if (this.hooks.onFirstFrame) this.hooks.onFirstFrame();
+          this._pumpDecoders();
+        } else if (this.feeds.length && this.feeds.every(function (x) { return x.ended; }) &&
+                   this.vFeedIdx >= this.vQueue.length &&
+                   this.duration != null && this.pausedPos >= this.duration - 1.5) {
+          // Paused seek into the last moments and the feeds
+          // already ended with nothing to draw: that is the
+          // end, not eternal buffering.
+          this.started = true;
+          this.clockBaseMedia = this.pausedPos;
+          this.clockBaseCtx = this._nowSec();
+          this._setBuffering(false);
+          this._maybeEnded();
+        } else {
+          this._setBuffering(true);
+        }
+      }
+      return;
+    }
     var pos = this.position();
     // Start the clock on the first drawable frame.
     if (!this.started) {

@@ -261,11 +261,16 @@ if (ACCESS_TOKEN) {
 // once survived three deploys (the HTML updated, the JS did not),
 // which made a fixed player look broken. no-cache forces revalidation
 // on every load; the ETag keeps that a cheap 304 when nothing changed.
-app.use(express.static(PUBLIC_DIR, {
+const staticOpts = {
   setHeaders(res, filePath) {
     if (/\.(js|html)$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
   },
-}));
+};
+// The app lives at the root URL (it outgrew the YouTube-only name).
+// Its original /youtube-client/ path — still in car bookmarks —
+// keeps working via the public/ mount below, as does /probe/.
+app.use(express.static(path.join(PUBLIC_DIR, 'youtube-client'), staticOpts));
+app.use(express.static(PUBLIC_DIR, staticOpts));
 
 // ---- Probe report receiver (as in the original repo) ----------------------
 app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {
@@ -623,7 +628,7 @@ if (TLS_CERT && TLS_KEY) {
 }
 server.listen(PORT, HOST, () => {
   console.log('TeslaDrive running on ' + SCHEME + '://' + HOST + ':' + PORT);
-  console.log('  Client : ' + SCHEME + '://' + HOST + ':' + PORT + '/youtube-client/');
+  console.log('  Client : ' + SCHEME + '://' + HOST + ':' + PORT + '/');
   console.log('  Probe  : ' + SCHEME + '://' + HOST + ':' + PORT + '/probe/');
   console.log('  Gate   : ' + (ACCESS_TOKEN ? 'ENABLED (TESLA_ACCESS_TOKEN set)' : 'off (set TESLA_ACCESS_TOKEN to enable)'));
   console.log('  yt-dlp : ' + YT_DLP + (YT_DLP_COOKIES ? ' (cookies file configured)' : ''));

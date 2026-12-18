@@ -260,7 +260,7 @@ if (ACCESS_TOKEN) {
     if (req.method === 'GET' && (req.headers.accept || '').includes('text/html')) {
       return res.status(401).send(LOCKED_PAGE);
     }
-    return res.status(401).json({ ok: false, error: 'Unauthorized: access token required' });
+    return res.status(401).json({ ok: false, error: 'unauthorized', detail: 'Access token required.' });
   });
 }
 
@@ -309,7 +309,7 @@ app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {
 // ---- Info ------------------------------------------------------------------
 app.get('/api/info', async (req, res) => {
   const id = String(req.query.v || '');
-  if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+  if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'invalid-video-id' });
   try {
     const out = await ytDlp(['-J', '--no-playlist', '--skip-download', '--no-warnings',
       WATCH_URL(id)], 30000);
@@ -336,7 +336,8 @@ app.get('/api/info', async (req, res) => {
   } catch (e) {
     console.error('[resolve] info v=' + id + ' failed: ' + (e.type || 'resolve-failed') +
       (e.stderr ? ' — ' + String(e.stderr).slice(0, 200) : ''));
-    res.status(502).json({ ok: false, error: e.type || 'resolve-failed', detail: e.stderr || '' });
+    res.status(502).json({ ok: false, error: e.type || 'resolve-failed',
+      detail: e.type === 'busy' ? 'Server is busy — try again in a moment.' : '' });
   }
 });
 
@@ -348,7 +349,7 @@ app.get('/api/info', async (req, res) => {
 const commentsCache = new Map(); // id|sort -> { at, comments }
 app.get('/api/comments', async (req, res) => {
   const id = String(req.query.v || '');
-  if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+  if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'invalid-video-id' });
   const sort = req.query.sort === 'new' ? 'new' : 'top';
   const key = id + '|' + sort;
   const hit = commentsCache.get(key);
@@ -374,7 +375,8 @@ app.get('/api/comments', async (req, res) => {
     res.json({ ok: true, id, sort, comments });
   } catch (e) {
     console.error('[comments] v=' + id + ' failed: ' + (e.type || 'error') + (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
-    res.status(502).json({ ok: false, error: e.type || 'comments-failed', detail: e.stderr || '' });
+    res.status(502).json({ ok: false, error: e.type || 'comments-failed',
+      detail: e.type === 'busy' ? 'Server is busy — try again in a moment.' : '' });
   }
 });
 
@@ -446,7 +448,7 @@ async function fetchPersonalFeed(kind) {
       err.detail = 'YouTube rejected the saved session — re-export cookies.txt from your logged-in browser';
     } else {
       err.error = e.type || 'feed-failed';
-      err.detail = e.stderr || '';
+      err.detail = e.type === 'busy' ? 'Server is busy — try again in a moment.' : '';
     }
     throw err;
   }
@@ -531,7 +533,7 @@ app.get('/api/trending', async (req, res) => {
 const CHANNEL_ID_RE = /^UC[A-Za-z0-9_-]{22}$/;
 app.get('/api/channel', async (req, res) => {
   const id = String(req.query.id || '');
-  if (!CHANNEL_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid channel id' });
+  if (!CHANNEL_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'invalid-channel-id' });
   const attempts = [];
 
   // Path 1: yt-dlp on the channel's Videos tab (flat playlist, latest first).

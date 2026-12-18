@@ -102,6 +102,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 #buffering[hidden]{display:none}
 #ccOverlay{position:absolute;left:50%;transform:translateX(-50%);bottom:7%;max-width:92%;background:rgba(0,0,0,.78);color:#fff;font-size:clamp(17px,2.6vw,27px);font-weight:600;line-height:1.35;text-align:center;padding:6px 16px;border-radius:10px;pointer-events:none;z-index:2}
 #ccOverlay[hidden]{display:none}
+#playError{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;background:rgba(5,5,10,.88);padding:28px;text-align:center;z-index:4}
+#playError[hidden]{display:none}
+#playErrorMsg{font-size:21px;font-weight:600;line-height:1.45;max-width:560px;color:var(--text)}
+#playError .errbtns{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
+#playError button{min-height:56px;border-radius:999px;padding:12px 32px;font-size:16px;font-weight:600}
+#btnPlayRetry{background:var(--accent-fill);color:#fff}
+#btnPlayBack{background:var(--surface-2);border:1px solid var(--line);color:var(--text)}
+.state .retrybtn{display:inline-flex;align-items:center;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 28px;font-size:15px;font-weight:600;min-height:56px;margin-top:16px;color:var(--text)}
 .watchctl .btn[aria-pressed="true"]{background:var(--accent-yt-fill);color:#fff;border-color:transparent}
 .watchtitle{font-size:22px;font-weight:700;line-height:1.3;margin-top:16px}
 .watchtitlerow{display:flex;align-items:center;gap:12px}
@@ -383,7 +391,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 <div id="watchView">
   <main>
     <button class="backbtn" id="btnBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg> Back</button>
-    <div class="canvaswrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div></div>
+    <div class="canvaswrap"><canvas id="nc" width="854" height="480"></canvas><div id="ccOverlay" hidden></div><div id="buffering" hidden>Buffering&hellip;</div><div id="playError" hidden role="alert"><div id="playErrorMsg"></div><div class="errbtns"><button id="btnPlayRetry">Retry</button><button id="btnPlayBack">Back</button></div></div></div>
     <div class="watchtitlerow"><div class="watchtitle" id="npTitle">—</div><span class="livebadge" id="liveBadge" hidden>LIVE</span></div>
     <div class="watchchannel" id="npChannel"></div>
     <div class="seekrow">
@@ -461,7 +469,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=19"></script>
+<script src="webcodecs-player.js?v=20"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -562,12 +570,37 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       grid.appendChild(d);
     }
   }
-  function renderState(msg, isErr, grid) {
+  // Grid-level state line. msg is always a human sentence built
+  // here — server error codes/details/attempts never reach it.
+  // retryFn, when given, adds a Retry button that re-issues the
+  // failed fetch.
+  function renderState(msg, isErr, grid, retryFn) {
     grid = grid || $('grid'); grid.innerHTML = '';
     var d = document.createElement('div');
     d.className = 'state' + (isErr ? ' err' : '');
-    d.textContent = msg;
+    var t = document.createElement('div');
+    t.textContent = msg;
+    d.appendChild(t);
+    if (retryFn) {
+      var b = document.createElement('button');
+      b.className = 'retrybtn'; b.textContent = 'Retry';
+      b.onclick = retryFn;
+      d.appendChild(b);
+    }
     grid.appendChild(d);
+  }
+  // Human sentence for a failed home/search/feed fetch, from the
+  // server's error code only. The raw detail (yt-dlp stderr, source
+  // names, attempt logs) stays server-side.
+  function listErrorMessage(code, label) {
+    if (code === 'bot-blocked') return 'YouTube is blocking this server right now — try again later.';
+    if (code === 'busy') return 'The server is busy — try again in a moment.';
+    if (code === 'session-expired' || code === 'no-cookies') return "Your YouTube sign-in on the server has expired, so " + label + " can't be loaded.";
+    if (code === 'feed-empty') return 'YouTube returned no recommendations right now.';
+    if (code === 'trending-unavailable') return "Trending couldn't be loaded — try again.";
+    if (code === 'channel-unavailable') return "This channel couldn't be loaded — try again.";
+    if (code === 'search-failed') return "Search couldn't be completed — try again.";
+    return label + " couldn't be loaded — try again.";
   }
   // One card builder shared by first-page renders and paged
   // appends, so both paths keep the same styling, thumbnails,
@@ -616,13 +649,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // Video ids currently in the home grid, so appended pages never
   // duplicate a card already on screen.
   var gridIds = new Set();
-  function renderResults(items, label, grid) {
+  function renderResults(items, label, grid, emptyMsg) {
     var home = !grid;
     grid = grid || $('grid'); grid.innerHTML = '';
     if (home) gridIds = new Set();
     if (!items || !items.length) {
       if (home) setStatus(label + ': no results');
-      renderState('No videos found. Try a different search.', false, grid);
+      // Context-appropriate empty text: "try a different search"
+      // only when a search actually happened (the caller says so).
+      renderState(emptyMsg || 'No videos here right now.', false, grid);
       return;
     }
     if (home) setStatus(label + ': ' + items.length + ' videos');
@@ -784,21 +819,27 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (seq !== gridSeq) return;
       if (!d.ok) {
         setStatus(label + ' failed');
-        renderState(label + ' failed: ' + (d.error || 'error') +
-          (d.detail ? ' — ' + String(d.detail).slice(0, 160) : '') +
-          (d.attempts ? ' — ' + d.attempts.join('; ').slice(0, 200) : ''), true);
+        renderState(listErrorMessage(d.error, label), true, null, function () {
+          firstPage(url, label, kind, extra);
+        });
         return;
       }
       if (d.source === 'fallback' && d.fallback === 'trending') {
-        loadTrending(d.detail);
+        // The server's detail here can carry a raw upstream error;
+        // the status line gets the plain-language version.
+        loadTrending('Home feed unavailable — showing Trending instead.');
         return;
       }
       homeCont = d.continuation || null;
-      renderResults(d.results, label + (d.source ? ' (' + d.source + ')' : ''));
-      var status = label + (d.source ? ' (' + d.source + ')' : '') + ': ' + (d.results || []).length + ' videos';
-      if (d.detail) status += ' — ' + d.detail;
+      var emptyMsg = kind === 'search' ? 'No videos found. Try a different search.'
+        : kind === 'trending' ? 'No trending videos right now.'
+        : 'No videos here right now.';
+      renderResults(d.results, label, null, emptyMsg);
+      // No source names (youtubei/foryou/yt-dlp) or raw detail in
+      // the status line — just what the list is and how big.
+      var status = label + ': ' + (d.results || []).length + ' videos';
       if (extra && extra.note) status = extra.note + ' ' + status;
-      if ((d.results || []).length || d.detail) setStatus(status);
+      if ((d.results || []).length) setStatus(status);
       // Chips contract: an array is authoritative (the plain home
       // first page; [] = no server chips, keyword fallback serves).
       // null/absent means omitted (chip and continuation pages) —
@@ -809,7 +850,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }).catch(function (e) {
       if (seq !== gridSeq) return;
       setStatus(label + ' failed');
-      renderState(label + ' failed: ' + e.message, true);
+      renderState(label + " couldn't be loaded — check the connection and try again.", true, null, function () {
+        firstPage(url, label, kind, extra);
+      });
     });
   }
   function loadTrending(note) {
@@ -947,7 +990,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // Back returns to the paused watch view with Resume ready.
       if (wcActive && wcPlayer) {
         if (!wcPlayer.paused) wcPlayer.pause();
-        if (!wcEnded) $('npState').textContent = 'Paused';
+        if (!wcEnded && !wcFatal) $('npState').textContent = 'Paused';
         ytProgressRecord(true);
       } else {
         pauseOnLoad = true;
@@ -979,15 +1022,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     fetch('/api/channel?id=' + encodeURIComponent(channelId)).then(function (r) { return r.json(); }).then(function (d) {
       if (seq !== gridSeq) return; // a newer request superseded this one
       if (!d.ok) {
-        renderState('Could not load this channel: ' + (d.error || 'error') +
-          (d.attempts ? ' — ' + d.attempts.join('; ').slice(0, 200) : ''), true, grid);
+        renderState(listErrorMessage(d.error, 'This channel'), true, grid, function () {
+          loadChannel(channelId);
+        });
         return;
       }
       if (d.channel && d.channel.name) $('channelName').textContent = d.channel.name;
-      renderResults(d.results, 'Channel', grid);
+      renderResults(d.results, 'Channel', grid, 'No videos on this channel yet.');
     }).catch(function (e) {
       if (seq !== gridSeq) return;
-      renderState('Could not load this channel: ' + e.message, true, grid);
+      renderState("This channel couldn't be loaded — check the connection and try again.", true, grid, function () {
+        loadChannel(channelId);
+      });
     });
   }
   $('btnChannelBack').onclick = function () {
@@ -1016,7 +1062,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   function updateSeekUI() {
     var seek = $('seek');
-    var canSeek = seekEnabled() && !seekInFlight;
+    var canSeek = seekEnabled() && !seekInFlight && !wcFatal;
     seek.disabled = !canSeek;
     $('btnBack10').disabled = !canSeek;
     $('btnFwd10').disabled = !canSeek;
@@ -1037,7 +1083,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // Pause works on live too: the pipe keeps buffering behind
       // the live edge and resume picks up where you left off. An
       // ended live stream has nothing to resume, so it disables.
-      pb.disabled = !(wcActive && wcPlayer) || (wcEnded && isLiveStream);
+      pb.disabled = wcFatal || !(wcActive && wcPlayer) || (wcEnded && isLiveStream);
     }
     var bf = $('bufFill'), bp = $('bufPlay');
     if (bf && bp) {
@@ -1054,7 +1100,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   setInterval(updateSeekUI, 250);
   function seekTo(target) {
-    if (!seekEnabled()) return;
+    if (wcFatal || !seekEnabled()) return;
     wcEnded = false; // seeking back from the end revives Resume
     var t = Math.max(0, Math.min(Number(target) || 0, Math.max(0, durationSec - 0.3)));
     if (wcInfo && wcInfo.seekMode === 'restart' && cur) {
@@ -1139,6 +1185,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     checkServerBoot();
     var token = ++playSeq;
     teardownStreams();
+    clearPlaybackError();
     wcEnded = false; pauseOnLoad = false;
     cur = it; curId = it.id;
     // Quality only steers the YouTube stream-info; Jellyfin
@@ -1376,11 +1423,99 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var wcPlayer = null, wcActive = false, wcInfo = null, wcUiTimer = null;
   var wcFirstFrame = false, wcFpsCount = 0, wcFpsAt = 0;
 
+  // Every user-visible playback error is a plain-language
+  // sentence mapped from the error CODE. Raw detail/message —
+  // yt-dlp stderr, HTTP statuses, decoder DOMExceptions — goes to
+  // the wc-error beacon only, never to the screen. The one detail
+  // shown is the server's own busy sentence, which is written for
+  // the user already.
   function wcErrorMessage(e) {
     var code = e && e.code;
-    if (code === 'no-h264-formats') return 'This video has no H.264 stream the modern player can use.';
-    return 'Playback error — ' + String(e && (e.detail || e.message) || e || 'unknown').slice(0, 80);
+    switch (code) {
+      case 'no-h264-formats': return "This video can't be played in this player.";
+      case 'no-live-formats': return "This live stream can't be played in this player.";
+      case 'bot-blocked': return 'YouTube is blocking this server right now — try again later.';
+      case 'unavailable': return 'This video is unavailable — it may be private or removed.';
+      case 'age-restricted': return "This video is age-restricted and can't be played here.";
+      case 'resolve-failed': return "This video couldn't be loaded — try again.";
+      case 'no-playable-source':
+      case 'no-stream-url': return "This title's source couldn't be reached — it may be unavailable right now.";
+      case 'stream-unreachable': return "This title's stream couldn't be reached — it may be unavailable right now.";
+      case 'jellyfin-unreachable': return "Couldn't reach your Jellyfin server — check that it's running, then try again.";
+      case 'jellyfin-not-configured': return 'Sign in to Jellyfin first.';
+      case 'media-token-expired': return 'This playback session expired — tap Retry to start it again.';
+      case 'upstream-unreachable': return "The video source couldn't be reached — try again in a moment.";
+      case 'refresh-failed': return "The stream link expired and couldn't be renewed — tap Retry.";
+      case 'busy': return (e && e.detail) || 'Server is busy — try again in a moment.';
+      case 'remux-unavailable': return "The server couldn't prepare this video for playback — try again.";
+      case 'codec-unsupported':
+      case 'demux-failed':
+      case 'decoder-failed': return "This video couldn't be decoded.";
+      case 'media-fetch-failed': return "The video stream couldn't be loaded — try again.";
+      case 'media-network-failed': return 'The connection to the server was lost — check the connection and try again.';
+      case 'too-many-attempts': return 'Too many failed access attempts — try again in 15 minutes.';
+      case 'unauthorized': return 'This server needs its access key — reopen TeslaDrive with the key link.';
+    }
+    // Untagged errors: classify by shape, still never by showing
+    // the raw text.
+    var msg = String((e && e.message) || e || '');
+    var name = e && e.name;
+    if (name === 'TypeError') return 'The connection to the server was lost — check the connection and try again.';
+    if (/^demux:/.test(msg) || /cannot decode|decode|key frame/i.test(msg) ||
+        name === 'EncodingError' || name === 'InvalidStateError' || name === 'NotSupportedError') {
+      return "This video couldn't be decoded.";
+    }
+    if (/^media fetch HTTP/.test(msg)) return "The video stream couldn't be loaded — try again.";
+    return 'Playback failed — try again.';
   }
+
+  // Fatal playback error state: the overlay on the canvas owns
+  // the display until Retry (a fresh startPlayback) or Back.
+  // wcFatal freezes every other state repaint — buffering/
+  // playing updates, the Pause toggle, seek labels — so nothing
+  // overwrites the error. wcRetry captures what Retry replays:
+  // same item (provider/id), same position, and the audio/
+  // subtitle choices in effect when it failed.
+  var wcFatal = false, wcRetry = null;
+  function captureRetryContext(pos) {
+    var item = Object.assign({}, cur);
+    if (item.provider === 'jellyfin') {
+      var as = $('audioSel');
+      if (as && !as.hidden && as.value !== '') item.jfAudioIndex = parseInt(as.value, 10);
+      var ccSel = $('ccLang');
+      var tr = (ccEnabled && wcInfo && wcInfo.captions && ccSel)
+        ? wcInfo.captions.filter(function (t) { return ccTrackKey(t) === ccSel.value; })[0] : null;
+      if (tr && tr.jfIndex != null) item.jfSubIndex = tr.jfIndex;
+      else delete item.jfSubIndex;
+    }
+    return { item: item, pos: Math.max(0, Number(pos) || 0) };
+  }
+  function showPlaybackError(e, retryPos) {
+    wcFatal = true;
+    wcRetry = cur ? captureRetryContext(retryPos) : null;
+    var msg = wcErrorMessage(e);
+    $('playErrorMsg').textContent = msg;
+    $('playError').hidden = false;
+    setBufferingUI(false);
+    $('npState').textContent = msg;
+    updateSeekUI();
+  }
+  function clearPlaybackError() {
+    wcFatal = false;
+    wcRetry = null;
+    var ov = $('playError');
+    if (ov) ov.hidden = true;
+    var m = $('playErrorMsg');
+    if (m) m.textContent = '';
+  }
+  $('btnPlayRetry').onclick = function () {
+    if (!wcRetry) return;
+    var r = wcRetry;
+    startPlayback(r.item, isLiveStream ? 0 : r.pos);
+  };
+  // Back from the error overlay is the watch Back: Jellyfin
+  // detail when one is open, else the tab home (showHome).
+  $('btnPlayBack').onclick = function () { showHome(); };
 
   function startWCPlayback(it, token) {
     wcActive = true; wcFirstFrame = false;
@@ -1394,6 +1529,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (!info || !info.ok) {
         var err = new Error((info && (info.detail || info.error)) || 'stream-info failed');
         err.code = info && info.error;
+        err.detail = info && info.detail;
         throw err;
       }
       if (typeof info.duration === 'number' && info.duration > 0) durationSec = info.duration;
@@ -1434,7 +1570,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       }
       var p = new WCPlayer(nc, {
         onFirstFrame: function () {
-          if (token !== playSeq) return;
+          if (token !== playSeq || wcFatal) return;
           wcFirstFrame = true;
           seekInFlight = false;
           setBufferingUI(false);
@@ -1442,13 +1578,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           updateSeekUI();
         },
         onBuffering: function (b) {
-          if (token !== playSeq) return;
+          if (token !== playSeq || wcFatal) return;
           setBufferingUI(b, 'Buffering…');
           if (b) $('npState').textContent = 'Buffering…';
           else if (wcFirstFrame) $('npState').textContent = 'Playing';
         },
         onEnded: function () {
-          if (token !== playSeq) return;
+          if (token !== playSeq || wcFatal) return;
           wcEnded = true;
           ytProgressClear();
           setBufferingUI(false);
@@ -1464,8 +1600,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         onError: function (e) {
           if (token !== playSeq) return;
           beaconDiag('wc-error', { err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube', firstFrame: wcFirstFrame });
-          setBufferingUI(false);
-          $('npState').textContent = wcErrorMessage(e);
+          showPlaybackError(e, currentPosition());
         },
       });
       wcPlayer = p;
@@ -1478,7 +1613,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       var loadStart = (info.seekMode === 'restart' && typeof info.timeOffset === 'number')
         ? info.timeOffset : baseTimeSec;
       p.load(info, loadStart);
-      if (pauseOnLoad) { p.pause(); $('npState').textContent = 'Paused'; updateSeekUI(); }
+      if (pauseOnLoad && !wcFatal) { p.pause(); $('npState').textContent = 'Paused'; updateSeekUI(); }
       // Stall diagnostics: snapshot the player's internals a few
       // seconds in, so a play that never starts can be told apart
       // (no bytes / no samples / no decode) from the server logs.
@@ -1577,8 +1712,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (token !== playSeq) return;
       beaconDiag('wc-error', { err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube', firstFrame: false });
       wcActive = false;
-      setBufferingUI(false);
-      $('npState').textContent = wcErrorMessage(e);
+      showPlaybackError(e, baseTimeSec);
     });
   }
 
@@ -1588,6 +1722,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (wcUiTimer) { clearInterval(wcUiTimer); wcUiTimer = null; }
     if (wcPlayer) { try { wcPlayer.destroy(); } catch (e) {} wcPlayer = null; }
     wcActive = false; wcInfo = null; wcFirstFrame = false;
+    clearPlaybackError();
     var as = $('audioSel');
     if (as) { as.hidden = true; as.innerHTML = ''; as.onchange = null; }
     resetCaptions();
@@ -1894,6 +2029,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   function togglePause() {
+    if (wcFatal) return; // the error overlay owns the state; Retry/Back only
     if (wcEnded && !isLiveStream && cur) {
       // Replay from zero. Clear the saved resume position first
       // (YouTube local progress; the Jellyfin stop report on
@@ -1933,7 +2069,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   $('seek').oninput = function () {
     scrubbing = true;
     $('timeNow').textContent = fmtDur(Number(this.value) || 0);
-    if (seekEnabled()) $('npState').textContent = 'Seek to ' + fmtDur(Number(this.value) || 0);
+    if (!wcFatal && seekEnabled()) $('npState').textContent = 'Seek to ' + fmtDur(Number(this.value) || 0);
   };
   $('seek').onchange = function () {
     var target = Number(this.value) || 0;
@@ -2190,7 +2326,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         card.onclick = function () { openChannel(chId, s.snippet.title, false); };
         grid.appendChild(card);
       });
-    }).catch(function () { setStatus('Could not load subscriptions — sign-in may have expired.'); });
+    }).catch(function () { setStatus('Could not load subscriptions — sign-in may have expired.'); renderState('Your subscriptions couldn\'t be loaded — sign-in may have expired.', true, grid, ytShowSubscriptions); });
   }
   function ytPlaylistVideos(playlistId, label) {
     var grid = $('grid');
@@ -2205,14 +2341,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var card = buildCard({ id: vid, title: p.snippet.title, channel: p.snippet.videoOwnerChannelTitle || '', channelId: p.snippet.videoOwnerChannelId || '' });
         if (card) grid.appendChild(card);
       });
-    }).catch(function () { setStatus('Could not load ' + label + '.'); });
+    }).catch(function () { setStatus('Could not load ' + label + '.'); renderState(label + ' couldn\'t be loaded — try again.', true, grid, function () { ytPlaylistVideos(playlistId, label); }); });
   }
   function ytShowLiked() {
     ytApi('channels?part=contentDetails&mine=true').then(function (d) {
       var likes = d && d.items && d.items[0] && d.items[0].contentDetails.relatedPlaylists.likes;
       if (!likes) { setStatus('No liked-videos playlist on this account.'); return; }
       ytPlaylistVideos(likes, 'Liked videos');
-    }).catch(function () { setStatus('Could not load liked videos.'); });
+    }).catch(function () { setStatus('Could not load liked videos.'); renderState('Liked videos couldn\'t be loaded — try again.', true, $('grid'), ytShowLiked); });
   }
   function ytShowPlaylists() {
     var grid = $('grid');
@@ -2238,7 +2374,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         card.onclick = function () { ytPlaylistVideos(pl.id, pl.snippet.title); };
         grid.appendChild(card);
       });
-    }).catch(function () { setStatus('Could not load playlists.'); });
+    }).catch(function () { setStatus('Could not load playlists.'); renderState('Your playlists couldn\'t be loaded — try again.', true, grid, ytShowPlaylists); });
   }
   // Sign-in card boot: hidden entirely when the server has no OAuth
   // client configured; the cookie-based personal chips still work.

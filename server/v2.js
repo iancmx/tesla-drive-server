@@ -880,7 +880,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
 
   app.get('/api/v2/captions/:token', async (req, res) => {
     const entry = getMediaToken(String(req.params.token || ''));
-    if (!entry || entry.kind !== 'caption') return res.status(404).json({ ok: false, error: 'unknown caption track' });
+    if (!entry || entry.kind !== 'caption') return res.status(404).json({ ok: false, error: 'captions-unavailable' });
     try {
       if (!entry.cues) {
         let text;
@@ -896,13 +896,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       res.json({ ok: true, cues: entry.cues });
     } catch (e) {
       console.error('[v2] captions failed: ' + e.message);
-      res.status(502).json({ ok: false, error: 'captions-failed', detail: e.message });
+      res.status(502).json({ ok: false, error: 'captions-failed' });
     }
   });
 
   app.get('/api/v2/stream-info', async (req, res) => {
     const id = String(req.query.v || '');
-    if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+    if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'invalid-video-id' });
     const quality = req.query.quality;
     try {
       const t0 = Date.now();
@@ -919,7 +919,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
           console.error('[v2] stream-info live v=' + id + ' no-live-formats: n=' + fmts.length +
             ' protos=' + [...new Set(fmts.map((f) => f.protocol))].join(',') +
             ' ids=' + fmts.map((f) => f.format_id).join(','));
-          return res.status(422).json({ ok: false, error: 'no-live-formats', detail: 'This live stream has no H.264/AAC format the player can use.' });
+          return res.status(422).json({ ok: false, error: 'no-live-formats', detail: "This live stream can't be played in this player." });
         }
         // Manifest URLs expire (~6h), but the live pipe does not
         // re-resolve mid-stream — a manifest expiring mid-play ends
@@ -950,7 +950,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       }
       let picked = pickYouTubeTracks(info, quality);
       if (!picked) {
-        return res.status(422).json({ ok: false, error: 'no-h264-formats', detail: 'No H.264/AAC DASH formats for this video.' });
+        return res.status(422).json({ ok: false, error: 'no-h264-formats', detail: "This video can't be played in this player." });
       }
       const mkRefresh = (itag) => async () => {
         const fresh = await resolveYouTubeFormats(id);
@@ -978,7 +978,8 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     } catch (e) {
       console.error('[v2] stream-info v=' + id + ' failed: ' + (e.type || 'error') +
         (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
-      res.status(502).json({ ok: false, error: e.type || 'resolve-failed', detail: e.stderr || '' });
+      res.status(502).json({ ok: false, error: e.type || 'resolve-failed',
+        detail: e.type === 'busy' ? 'Server is busy — try again in a moment.' : '' });
     }
   });
 
@@ -1079,7 +1080,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
 
   app.get('/api/v2/live-chat', async (req, res) => {
     const id = String(req.query.v || '');
-    if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
+    if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'invalid-video-id' });
     const continuation = String(req.query.continuation || '');
     try {
       const key = liveChatKeys.get(id);
@@ -1534,7 +1535,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       console.error('[v2] home failed: ' + e.message);
       return res.json({
         ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending',
-        detail: 'The YouTube home feed could not be loaded (' + e.message.slice(0, 80) + ') — showing Trending instead.',
+        detail: 'The YouTube home feed could not be loaded — showing Trending instead.',
       });
     }
   });
@@ -1548,7 +1549,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const q = String(req.query.q || '').trim().slice(0, 100);
     const continuation = String(req.query.continuation || '');
     const t0 = Date.now();
-    if (!q && !continuation) return res.status(400).json({ ok: false, error: 'Missing q' });
+    if (!q && !continuation) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       const { doc } = continuation
         ? await youtubeiPost('search', { continuation })
@@ -1569,9 +1570,10 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         const results = (data.entries || []).map(mapFlatEntry).filter(Boolean);
         console.log('[v2] search fallback yt-dlp items=' + results.length);
         return res.json({ ok: true, results, continuation: null, source: 'yt-dlp',
-          detail: 'YouTube search was unavailable — results from yt-dlp (single batch, no more pages).' });
+          detail: 'YouTube search was unavailable — showing a single batch of results.' });
       } catch (e2) {
-        return res.status(502).json({ ok: false, error: e2.type || 'search-failed', detail: e2.stderr || '' });
+        return res.status(502).json({ ok: false, error: e2.type || 'search-failed',
+          detail: e2.type === 'busy' ? 'Server is busy — try again in a moment.' : '' });
       }
     }
   });
@@ -1764,7 +1766,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       });
     } catch (e) {
       console.error('[v2] jellyfin libraries failed: ' + e.message);
-      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
     }
   });
 
@@ -1782,7 +1784,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) {
       console.error('[v2] jellyfin resume failed: ' + e.message);
-      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
     }
   });
 
@@ -1790,7 +1792,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const library = String(req.query.library || '');
-    if (!library) return res.status(400).json({ ok: false, error: 'library required' });
+    if (!library) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       // kind picks the browse shape: a TV library browses as series,
       // a movie library as movies; the home grid keeps the mixed
@@ -1809,7 +1811,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) {
       console.error('[v2] jellyfin items failed: ' + e.message);
-      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
     }
   });
 
@@ -1818,7 +1820,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
     const type = String(req.query.type || 'Primary');
-    if (!id || !/^(Primary|Backdrop|Thumb)$/.test(type)) return res.status(400).json({ ok: false, error: 'bad image request' });
+    if (!id || !/^(Primary|Backdrop|Thumb)$/.test(type)) return res.status(400).json({ ok: false, error: 'bad-request' });
     const maxW = Math.min(800, Math.max(80, parseInt(req.query.maxWidth, 10) || 400));
     const url = client.baseUrl + '/Items/' + encodeURIComponent(id) + '/Images/' + type +
       '?maxWidth=' + maxW + '&api_key=' + encodeURIComponent(client.keyForUrl || client.token);
@@ -1837,7 +1839,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     const audioIdx = parseInt(req.query.audio, 10);
     const startSec = Math.max(0, Number(req.query.start) || 0);
     try {
@@ -2032,7 +2034,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
           console.error('[v2] jellyfin stream-info id=' + id + ' stream unreachable (mode=' + mode + ')');
           return res.status(422).json({
             ok: false, error: 'stream-unreachable',
-            detail: 'Jellyfin\'s stream could not be read (' + mode + ').',
+            detail: "This title's stream couldn't be reached — it may be unavailable right now.",
           });
         }
         remux = true;
@@ -2092,7 +2094,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       });
     } catch (e) {
       console.error('[v2] jellyfin stream-info failed: ' + e.message);
-      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
     }
   });
 
@@ -2104,7 +2106,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const b = req.body || {};
     const itemId = String(b.itemId || '');
     const event = String(b.event || 'progress');
-    if (!itemId || !/^(start|progress|stop)$/.test(event)) return res.status(400).json({ ok: false, error: 'bad progress report' });
+    if (!itemId || !/^(start|progress|stop)$/.test(event)) return res.status(400).json({ ok: false, error: 'bad-request' });
     const path = event === 'start' ? '/Sessions/Playing' : event === 'stop' ? '/Sessions/Playing/Stopped' : '/Sessions/Playing/Progress';
     try {
       const up = await fetchJson(client.baseUrl + path, {
@@ -2123,7 +2125,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       res.json({ ok: true });
     } catch (e) {
       console.log('[v2] jellyfin progress ' + event + ' item=' + itemId.slice(0, 8) + ' FAILED: ' + e.message.slice(0, 120));
-      res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 120) });
+      res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
     }
   });
 
@@ -2172,14 +2174,14 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
   }
   const jfErr = (res) => (e) => {
     console.error('[v2] jellyfin failed: ' + e.message);
-    res.status(502).json({ ok: false, error: 'jellyfin-unreachable', detail: e.message.slice(0, 160) });
+    res.status(502).json({ ok: false, error: 'jellyfin-unreachable' });
   };
 
   app.get('/api/v2/jellyfin/item', async (req, res) => {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       const t0 = Date.now();
       const it = await jfGet(client, '/Users/' + client.userId + '/Items/' + encodeURIComponent(id));
@@ -2194,7 +2196,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       const t0 = Date.now();
       const r = await jfGet(client, '/Shows/' + encodeURIComponent(id) + '/Seasons?UserId=' + client.userId);
@@ -2215,7 +2217,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
     const season = String(req.query.season || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       const q = new URLSearchParams({ UserId: client.userId, Fields: 'Overview,RunTimeTicks', Limit: '300' });
       if (season) q.set('SeasonId', season);
@@ -2268,7 +2270,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       const q = new URLSearchParams({
         UserId: client.userId, Limit: '12',
@@ -2285,7 +2287,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String((req.body && req.body.id) || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       await jfCall(client, req.body.played ? 'POST' : 'DELETE',
         '/Users/' + client.userId + '/PlayedItems/' + encodeURIComponent(id));
@@ -2297,7 +2299,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String((req.body && req.body.id) || '');
-    if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+    if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     try {
       await jfCall(client, req.body.favourite ? 'POST' : 'DELETE',
         '/Users/' + client.userId + '/FavoriteItems/' + encodeURIComponent(id));
@@ -2484,7 +2486,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const id = String(req.query.id || '');
     const ms = String(req.query.ms || '');
     const index = String(req.query.index || '');
-    if (!id || !ms || !/^\d+$/.test(index)) return res.status(400).json({ ok: false, error: 'id, ms and index required' });
+    if (!id || !ms || !/^\d+$/.test(index)) return res.status(400).json({ ok: false, error: 'bad-request' });
     const cacheKey = id + '|' + ms + '|' + index;
     try {
       if (!jfCueCache.has(cacheKey) && !jfCueInflight.has(cacheKey)) {

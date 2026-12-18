@@ -103,7 +103,11 @@
     var self = this;
     var file = window.MP4Box.createFile();
     this.file = file;
-    file.onError = function (e) { self.hooks.onError(new Error('demux: ' + e)); };
+    file.onError = function (e) {
+      var err = new Error('demux: ' + e);
+      err.code = 'demux-failed';
+      self.hooks.onError(err);
+    };
     file.onReady = function (info) {
       var tracks = (info.videoTracks || []).map(function (t) { return [t, 'video']; })
         .concat((info.audioTracks || []).map(function (t) { return [t, 'audio']; }));
@@ -221,7 +225,29 @@
       var headers = {};
       if (rangeHeader) headers.Range = rangeHeader;
       var res = await fetch(this.url, { headers: headers, signal: ac.signal, credentials: 'same-origin' });
-      if (!res.ok && res.status !== 206) throw new Error('media fetch HTTP ' + res.status);
+      if (!res.ok && res.status !== 206) {
+        // The media endpoint answers failures with a JSON error
+        // body ({error, detail}) — busy, token expired, upstream
+        // unreachable. Plumb that code/detail through so the
+        // client can show the server's actual reason instead of a
+        // bare HTTP status. Non-JSON bodies (an upstream error
+        // page passed through) are not read: they can be large
+        // and carry nothing the UI may show.
+        var merr = new Error('media fetch HTTP ' + res.status);
+        merr.code = 'media-fetch-failed';
+        merr.httpStatus = res.status;
+        try {
+          var ctype = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+          if (/json/i.test(ctype)) {
+            var mbody = await res.json();
+            if (mbody && mbody.error) merr.code = String(mbody.error);
+            if (mbody && mbody.detail) merr.detail = String(mbody.detail);
+          } else if (res.body && res.body.cancel) {
+            res.body.cancel();
+          }
+        } catch (e2) { /* body unreadable: the HTTP status stands */ }
+        throw merr;
+      }
       var reader = res.body.getReader();
       this.offset = fromOffset;
       for (;;) {
@@ -247,6 +273,10 @@
       this.hooks.onEnded();
     } catch (e) {
       if (this.aborted || (e && e.name === 'AbortError')) return;
+      // A rejected fetch (server unreachable, connection dropped
+      // mid-stream) arrives as a bare TypeError; tag it so the
+      // client can say "connection lost" instead of guessing.
+      if (e && !e.code && e.name === 'TypeError') e.code = 'media-network-failed';
       this.hooks.onError(e);
     }
   };
@@ -386,6 +416,7 @@
     this.endedFired = false;
     this.framesRendered = 0;
     this.buffering = false;
+    this.fatal = false; // set by _fatal; freezes all state repainting
     this._raf = 0;
   }
 
@@ -449,6 +480,10 @@
   };
 
   WCPlayer.prototype.load = function (info, startSec) {
+    // A new load is the one way out of the fatal freeze (the
+    // client normally builds a fresh player per play, but load()
+    // on a reused instance must revive it the same way).
+    this.fatal = false;
     this.info = info;
     this.duration = (typeof info.duration === 'number' && info.duration > 0) ? info.duration : null;
     this.pausedPos = Math.max(0, startSec || 0);
@@ -479,6 +514,16 @@
     return new URL(u, window.location.href).href;
   };
 
+  // Decoder failures arrive as bare DOMExceptions (EncodingError,
+  // InvalidStateError, "key frame required"…) with no code the
+  // client can map to a sentence. Tag them, keeping the raw
+  // message for the diagnostic beacon.
+  WCPlayer.prototype._decoderFatal = function (e) {
+    var err = e instanceof Error ? e : new Error(String(e));
+    if (!err.code) err.code = 'decoder-failed';
+    this._fatal(err);
+  };
+
   WCPlayer.prototype._onTrackReady = function (kind, cfg) {
     var self = this;
     if (this.destroyed) return;
@@ -492,7 +537,7 @@
         self._closeDecoder('v');
         self.vdec = new VideoDecoder({
           output: function (frame) { self._onVideoFrame(frame); },
-          error: function (e) { self._fatal(e); },
+          error: function (e) { self._decoderFatal(e); },
         });
         self.vdec.configure(config);
         // A fresh decoder can only start from a keyframe. After a
@@ -502,7 +547,7 @@
         // of "key frame required" errors until the next keyframe.
         self._needKey = true;
         self._pumpDecoders();
-      }).catch(function (e) { self._fatal(e); });
+      }).catch(function (e) { self._decoderFatal(e); });
     } else {
       this.acfg = cfg;
       if (typeof AudioDecoder === 'undefined') return;
@@ -522,7 +567,7 @@
   };
 
   WCPlayer.prototype._onChunk = function (kind, chunk) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.fatal) return;
     // During a seek chase the intermediate samples only exist to
     // grow the parser's index (which happens inside the feed,
     // whether the player keeps the chunk or not). Dropping them
@@ -578,7 +623,7 @@
   };
 
   WCPlayer.prototype._pumpDecoders = function () {
-    if (this.destroyed) return;
+    if (this.destroyed || this.fatal) return;
     var posUs = this.position() * 1e6;
     // Video: keep the decoder fed while it has room. The binding
     // constraint is the decoded-frame buffer: those frames are full
@@ -600,7 +645,7 @@
         this._needKey = false;
       }
       this._fedV = (this._fedV || 0) + 1;
-      try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._fatal(e); return; }
+      try { this.vdec.decode(new EncodedVideoChunk(c)); } catch (e) { this._decoderFatal(e); return; }
     }
     // Audio: decode at most ~2.5s ahead of the playhead — decoded
     // AudioData waiting around is memory, and pause/seek rewinds the
@@ -721,7 +766,7 @@
   };
 
   WCPlayer.prototype.play = function () {
-    if (this.destroyed || !this.paused) return;
+    if (this.destroyed || this.fatal || !this.paused) return;
     this.paused = false;
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
       try { this.audioCtx.resume(); } catch (e) {}
@@ -737,7 +782,7 @@
   };
 
   WCPlayer.prototype.pause = function () {
-    if (this.destroyed || this.paused) return;
+    if (this.destroyed || this.fatal || this.paused) return;
     this.pausedPos = this.position();
     this.paused = true;
     if (this.audioCtx && this.audioCtx.state === 'running') {
@@ -748,7 +793,7 @@
   };
 
   WCPlayer.prototype.seekTo = function (sec) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.fatal) return;
     var self = this;
     this._clearChase();
     var target = Math.max(0, this.duration != null ? Math.min(sec, this.duration - 0.3) : sec);
@@ -882,7 +927,7 @@
   };
 
   WCPlayer.prototype._maybeEnded = function () {
-    if (this.endedFired || this.destroyed) return;
+    if (this.endedFired || this.destroyed || this.fatal) return;
     var feedsDone = this.feeds.every(function (f) { return f.ended; });
     if (!feedsDone || !this.started) return;
     if (this.vFeedIdx < this.vQueue.length || this.frames.length) return;
@@ -894,13 +939,14 @@
   };
 
   WCPlayer.prototype._setBuffering = function (b) {
+    if (this.fatal) return; // the error display owns the state now
     if (this.buffering === b) return;
     this.buffering = b;
     if (this.hooks.onBuffering) this.hooks.onBuffering(b);
   };
 
   WCPlayer.prototype._render = function () {
-    if (this.destroyed) return;
+    if (this.destroyed || this.fatal) return;
     this._raf = requestAnimationFrame(this._render.bind(this));
     if (this.paused) return;
     var pos = this.position();
@@ -946,9 +992,39 @@
     this._maybeEnded();
   };
 
+  // Fatal: playback cannot continue. Freeze everything — the
+  // error display owns the state from here until a new load().
+  // Without this, the render loop kept reporting buffering, the
+  // audio kept playing behind the error, and a Pause tap could
+  // repaint "Paused" over the failure. Idempotent: the first
+  // error wins, later ones (the other feed failing too, a
+  // decoder erroring on teardown) are noise.
   WCPlayer.prototype._fatal = function (e) {
-    if (this.destroyed) return;
-    if (this.hooks.onError) this.hooks.onError(e instanceof Error ? e : new Error(String(e)));
+    if (this.destroyed || this.fatal) return;
+    this.fatal = true;
+    this.pausedPos = this.position();
+    this.paused = true;
+    this.started = false;
+    this._clearChase();
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this.feeds.forEach(function (f) { f.destroy(); });
+    this.sources.forEach(function (s) { try { s.stop(); } catch (err) {} });
+    this.sources = [];
+    this.audioOut.forEach(function (d) { try { d.close(); } catch (err) {} });
+    this.audioOut = [];
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      try { this.audioCtx.suspend(); } catch (err) {}
+    }
+    this._closeDecoder('v'); this._closeDecoder('a');
+    if (this.hooks.onError) {
+      // DOMExceptions are not instanceof Error; wrapping one must
+      // keep its code/detail/name or the client loses the mapping.
+      var err = e instanceof Error ? e : new Error(String(e && e.message || e));
+      if (e && e.code && !err.code) err.code = e.code;
+      if (e && e.detail && !err.detail) err.detail = e.detail;
+      if (e && e.name && err.name === 'Error') err.name = e.name;
+      this.hooks.onError(err);
+    }
   };
 
   WCPlayer.prototype.destroy = function () {

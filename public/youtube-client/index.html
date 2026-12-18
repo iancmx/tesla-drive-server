@@ -12,9 +12,11 @@
   https://github.com/madpowah/tesla-video-drive
 
   There is deliberately NO video element on this page: Tesla pauses those
-  at the OS level in Drive. The server resolves and relays the original
-  H.264/AAC streams; this page demuxes and decodes them with WebCodecs
-  and renders onto a canvas (see webcodecs-player.js).
+  at the OS level in Drive. The server feeds H.264/AAC to this page
+  (pass-through on the main paths; an HLS feeder, live remux and
+  subtitle extraction where the source requires them); this page
+  demuxes and decodes with WebCodecs and renders onto a canvas
+  (see webcodecs-player.js).
   PASSENGER USE ONLY while the car is moving.
 -->
 <style>
@@ -119,7 +121,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 .watchctl .btn{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:15px;font-weight:500;min-height:56px;display:inline-flex;align-items:center;gap:8px}
 .watchctl .btn svg{width:18px;height:18px;fill:currentColor;flex:none}
 .watchctl .btn-primary{background:var(--accent-fill);color:#fff;font-weight:600;padding:12px 30px;min-height:56px;font-size:16px}
-.watchctl .btn-minor{background:transparent;color:var(--sub);border:1px solid #444;padding:8px 14px;font-size:14.5px;min-height:56px}
+.btn-minor{background:transparent;color:var(--sub);border:1px solid #444;padding:8px 14px;font-size:14.5px;min-height:56px}
 .bufbar{position:relative;height:4px;background:#26262c;border-radius:2px;margin:4px 0 2px}
 #bufFill{position:absolute;top:0;bottom:0;background:#5a5a64;border-radius:2px}
 #bufPlay{position:absolute;top:-2px;width:2px;height:8px;background:#fff}
@@ -350,7 +352,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
             <option value="name">Name</option>
             <option value="year">Year</option>
           </select>
-          <span id="jfSortNote"></span>
         </div>
       </div>
       <div class="statusline" id="jfStatus"></div>
@@ -362,7 +363,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 <div id="jfDetail" hidden>
   <div class="jfwrap">
     <button class="backbtn" id="jfDetailBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg> Back</button>
-    <div class="jfhero" id="jfDetailHero">
+    <div class="jfhero">
       <img id="jfDetailBackdrop" alt="">
       <div class="shade"></div>
       <div class="cap">
@@ -460,7 +461,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=17"></script>
+<script src="webcodecs-player.js?v=18"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -506,7 +507,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     ytProgressSave();
   }
   function ytProgressClear() { if (curId) { delete ytProgress[curId]; ytProgressSave(); } }
-  var audioRestartAt = 0; // last audio-pipe (re)start; its position is unmeasurable until it plays
 
   var CHIPS = ['All', 'Music', 'Gaming', 'News', 'Live', 'Technology', 'Cars', 'Comedy', 'Sports', 'Science', 'Travel'];
   var AVATAR_COLORS = ['#c62828', '#ad1457', '#6a1b9a', '#4527a0', '#283593', '#1565c0', '#00838f', '#2e7d32', '#f9a825', '#ef6c00', '#4e342e', '#546e7a'];
@@ -516,12 +516,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (s == null) return '';
     s = Math.round(s); var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
     return (h ? h + ':' : '') + (h && m < 10 ? '0' : '') + m + ':' + (ss < 10 ? '0' : '') + ss;
-  }
-  function fmtViews(n) {
-    if (n == null) return '';
-    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M views';
-    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K views';
-    return n + ' views';
   }
   function avatarColor(name) {
     var h = 0; name = String(name || '?');
@@ -599,7 +593,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       av.className += ' link'; av.onclick = goChannel;
     }
     tx.appendChild(tt); tx.appendChild(s1);
-    var views = fmtViews(it.viewCount);
+    var views = it.viewCount == null ? '' : fmtCount(it.viewCount) + ' views';
     if (views) {
       var s2 = document.createElement('div'); s2.className = 'cardsub'; s2.textContent = views;
       tx.appendChild(s2);
@@ -678,11 +672,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }
     return _fetch(url, opts);
   };
-  function withKey(url) {
-    // Kept for the call sites: the token no longer goes in the URL
-    // (see the fetch wrapper above). Returns the URL unchanged.
-    return url;
-  }
 
   // ---- home feed: paged first page + append -----------------------
   // homeKind says what the current list is and how to fetch its
@@ -693,7 +682,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var homeKind = '';
   var homeCont = null;
   var homeQuery = '';
-  var homeChip = '';
   var homeLoading = false;
   function setMoreUI() {
     var row = $('moreRow');
@@ -724,7 +712,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seq = gridSeq;
     homeLoading = true;
     setMoreUI();
-    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(url).then(function (r) { return r.json(); }).then(function (d) {
       if (seq !== gridSeq) return; // superseded by a newer first page
       homeLoading = false;
       if (!d.ok) { moreError('Could not load more videos.'); return; }
@@ -758,11 +746,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     homeKind = kind || '';
     homeCont = null;
     homeQuery = (extra && extra.query) || '';
-    homeChip = (extra && extra.chip) || '';
     setStatus(label + '...');
     renderSkeletons(8);
     setMoreUI();
-    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(url).then(function (r) { return r.json(); }).then(function (d) {
       if (seq !== gridSeq) return;
       if (!d.ok) {
         setStatus(label + ' failed');
@@ -789,18 +776,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       renderState(label + ' failed: ' + e.message, true);
     });
   }
-  // Single-batch lists (trending, personal feeds): same first-page
-  // shape, no pagination.
-  function getJson(url, label) {
-    firstPage(url, label, url.indexOf('/api/trending') === 0 ? 'trending' : 'feed');
-  }
   function loadTrending(note) {
     firstPage('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending', 'trending', note ? { note: note } : null);
   }
   function loadHome(chipParams, chipToken) {
     var url = chipToken ? '/api/v2/home?chipToken=' + encodeURIComponent(chipToken)
       : (chipParams ? '/api/v2/home?chip=' + encodeURIComponent(chipParams) : '/api/v2/home');
-    firstPage(url, 'Home', 'home', { chip: chipParams || '' });
+    firstPage(url, 'Home', 'home');
   }
   function doSearch(qstr, label) {
     var q = String(qstr || '').trim();
@@ -858,7 +840,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // (/api/session reports presence, never contents). They read
   // through the same grid as search and trending. (There is no
   // 'For You' chip anymore: the home feed IS the default landing.)
-  fetch(withKey('/api/session')).then(function (r) { return r.json(); }).then(function (d) {
+  fetch('/api/session').then(function (r) { return r.json(); }).then(function (d) {
     if (!d || !d.ok || !d.cookies) return;
     var wrap = $('chips');
     [['Subscriptions', 'subscriptions'], ['Watch Later', 'watchlater'],
@@ -868,7 +850,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       b.textContent = pair[0];
       b.onclick = function () {
         setActiveChip(pair[0]);
-        getJson('/api/feed?kind=' + pair[1], pair[0]);
+        firstPage('/api/feed?kind=' + pair[1], pair[0], 'feed');
       };
       wrap.appendChild(b);
     });
@@ -893,15 +875,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     // Back lands on whichever tab is active — and on the Jellyfin
     // detail page when one is open, so Play -> Back returns to the
     // title you were reading about.
-    if (typeof curTab !== 'undefined' && curTab === 'jellyfin') {
+    if (curTab === 'jellyfin') {
       $('homeView').style.display = 'none';
-      if (typeof jfDetailId !== 'undefined' && jfDetailId) {
+      if (jfDetailId) {
         $('jfView').style.display = 'none';
         $('jfDetail').style.display = 'block';
       } else {
         $('jfDetail').style.display = 'none';
         $('jfView').style.display = 'block';
-        if (typeof jfLoadShelves === 'function' && typeof jfSess !== 'undefined' && jfSess) jfLoadShelves();
+        if (jfSess) jfLoadShelves();
       }
     } else {
       $('jfView').style.display = 'none';
@@ -934,7 +916,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seq = ++gridSeq;
     var grid = $('channelGrid');
     renderSkeletons(8, grid);
-    fetch(withKey('/api/channel?id=' + encodeURIComponent(channelId))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/channel?id=' + encodeURIComponent(channelId)).then(function (r) { return r.json(); }).then(function (d) {
       if (seq !== gridSeq) return; // a newer request superseded this one
       if (!d.ok) {
         renderState('Could not load this channel: ' + (d.error || 'error') +
@@ -1055,7 +1037,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     try {
       var body = JSON.stringify({ kind: kind, at: new Date().toISOString(), data: data || {} });
       if (navigator.sendBeacon) navigator.sendBeacon('/api/probe-report', new Blob([body], { type: 'application/json' }));
-      else fetch(withKey('/api/probe-report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).catch(function () {});
+      else fetch('/api/probe-report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).catch(function () {});
     } catch (e) {}
   }
 
@@ -1072,7 +1054,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // reload once to pick up the new client.
   var serverBoot = null;
   function checkServerBoot() {
-    fetch(withKey('/healthz')).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/healthz').then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.boot) return;
       if (!serverBoot) { serverBoot = d.boot; return; }
       if (d.boot !== serverBoot) {
@@ -1087,7 +1069,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   checkServerBoot();
   setInterval(checkServerBoot, 60000);
 
-  function startPlayback(it, startSec, autoResume) {
+  function startPlayback(it, startSec) {
     checkServerBoot();
     var token = ++playSeq;
     teardownStreams();
@@ -1141,7 +1123,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('vComments').innerHTML = '<div class="vcnote">Loading comments…</div>';
   }
   function loadVideoDetails(it, token) {
-    fetch(withKey('/api/info?v=' + encodeURIComponent(it.id))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/info?v=' + encodeURIComponent(it.id)).then(function (r) { return r.json(); }).then(function (d) {
       if (token !== playSeq || !d || !d.ok) return;
       isLiveStream = !!d.isLive;
       if (d.channelId && !curChannelId) {
@@ -1187,7 +1169,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }).catch(function () {});
   }
   function loadComments(it, token) {
-    fetch(withKey('/api/comments?v=' + encodeURIComponent(it.id))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/comments?v=' + encodeURIComponent(it.id)).then(function (r) { return r.json(); }).then(function (d) {
       if (token !== playSeq) return;
       var box = $('vComments');
       if (!d || !d.ok || !d.comments || !d.comments.length) {
@@ -1277,7 +1259,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function liveChatFetch(cont) {
     if (!liveChatVid) return;
     var url = '/api/v2/live-chat?v=' + encodeURIComponent(liveChatVid) + (cont ? '&continuation=' + encodeURIComponent(cont) : '');
-    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(url).then(function (r) { return r.json(); }).then(function (d) {
       if (!liveChatVid || !d) return;
       if (!d.ok) {
         // A failed poll (e.g. a stale continuation after the server
@@ -1308,13 +1290,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     liveChatTimer = setInterval(function () { if (liveChatVisible) liveChatFetch(liveChatCont); }, 5000);
   }
 
-  // ---- WebCodecs engine (pass-through; docs/ARCHITECTURE-V2.md) --
+  // ---- WebCodecs engine (H.264/AAC pass-through on main paths;
+  // HLS feeder / live remux / subtitle extraction server-side) --
   var wcPlayer = null, wcActive = false, wcInfo = null, wcUiTimer = null;
   var wcFirstFrame = false, wcFpsCount = 0, wcFpsAt = 0;
 
   function wcErrorMessage(e) {
     var code = e && e.code;
-    if (code === 'live-not-supported') return 'Live streams aren\'t supported by the modern player yet.';
     if (code === 'no-h264-formats') return 'This video has no H.264 stream the modern player can use.';
     return 'Playback error — ' + String(e && (e.detail || e.message) || e || 'unknown').slice(0, 80);
   }
@@ -1326,7 +1308,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var url = it.provider === 'jellyfin'
       ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
       : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('qualityWatch').value);
-    fetch(withKey(url)).then(function (r) { return r.json(); }).then(function (info) {
+    fetch(url).then(function (r) { return r.json(); }).then(function (info) {
       if (token !== playSeq) return;
       if (!info || !info.ok) {
         var err = new Error((info && (info.detail || info.error)) || 'stream-info failed');
@@ -1558,7 +1540,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     };
   }
 
-  // ---- Closed captions (YouTube) -------------------------------------
+  // ---- Captions & subtitles (YouTube + Jellyfin) --------------------
   // The server lists caption tracks in stream-info and normalizes the
   // chosen track to plain cues; the client just renders the active cue
   // over the canvas, driven by the player's clock.
@@ -1621,7 +1603,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       var o = document.createElement('option');
       o.value = ccTrackKey(tr);
       o.textContent = tr.name + (tr.auto ? ' (auto)' : '');
-      o.dataset.url = tr.url;
       sel.appendChild(o);
     });
     // An explicit per-play choice (e.g. the subtitle picked on a
@@ -1666,7 +1647,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       ccLoading = true;
       updateCcOverlay();
     }, 800);
-    fetch(withKey(track.url)).then(function (r) { return r.json(); }).then(function (data) {
+    fetch(track.url).then(function (r) { return r.json(); }).then(function (data) {
       if (seq !== ccLoadSeq) return;
       ccLoading = false;
       ccCues = (data && data.ok && data.cues) || null;
@@ -1847,7 +1828,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function ytEnsureToken() {
     if (!ytTok) return Promise.reject(new Error('signed-out'));
     if (ytTok.access && ytTok.expiresAt && Date.now() < ytTok.expiresAt - 60000) return Promise.resolve(ytTok.access);
-    return fetch(withKey('/api/v2/youtube/refresh'), {
+    return fetch('/api/v2/youtube/refresh', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: ytTok.refresh }),
     }).then(function (r) { return r.json(); }).then(function (d) {
@@ -1931,13 +1912,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   function ytStartSignIn() {
     ytAuthRender('waiting', { url: '…', code: '…' });
-    fetch(withKey('/api/v2/youtube/device/start'), { method: 'POST' }).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/v2/youtube/device/start', { method: 'POST' }).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { ytAuthRender('error', 'The server could not start sign-in.'); return; }
       ytAuthRender('waiting', { url: d.verification_url, code: d.user_code });
       var interval = (d.interval || 5) * 1000;
       if (ytPollTimer) clearInterval(ytPollTimer);
       ytPollTimer = setInterval(function () {
-        fetch(withKey('/api/v2/youtube/device/poll'), {
+        fetch('/api/v2/youtube/device/poll', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ flow: d.flow }),
         }).then(function (r) { return r.json(); }).then(function (p) {
@@ -1957,7 +1938,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function ytLoadAccount() {
     ytApi('channels?part=snippet&mine=true').then(function (d) {
       var it = d && d.items && d.items[0];
-      ytProfile = it ? { id: it.id, title: it.snippet.title } : { id: null, title: 'YouTube' };
+      ytProfile = { title: it ? it.snippet.title : 'YouTube' };
       ytAuthRender('signed-in');
       addAccountChips();
     }).catch(function () { ytAuthRender('error', 'Signed in, but your account could not be loaded.'); });
@@ -1993,30 +1974,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (el) el.classList.remove('active');
     });
   }
-  function ytVideoCard(v) {
-    var card = document.createElement('div'); card.className = 'card';
-    var tw = document.createElement('div'); tw.className = 'thumbwrap';
-    var img = document.createElement('img'); img.alt = ''; thumb(v.id, img);
-    tw.appendChild(img);
-    var ypct = ytProgressPct(v.id);
-    if (ypct >= 2 && ypct <= 95) {
-      var pb = document.createElement('div'); pb.className = 'progbar yt';
-      var fill = document.createElement('i'); fill.style.width = ypct + '%';
-      pb.appendChild(fill); tw.appendChild(pb);
-    }
-    var meta = document.createElement('div'); meta.className = 'cardmeta';
-    var av = document.createElement('div'); av.className = 'avatar';
-    av.style.background = avatarColor(v.channel);
-    av.textContent = (String(v.channel || '?').trim().charAt(0) || '?').toUpperCase();
-    var tx = document.createElement('div'); tx.className = 'cardtext';
-    var tt = document.createElement('div'); tt.className = 'cardtitle'; tt.textContent = v.title || 'Untitled';
-    var s1 = document.createElement('div'); s1.className = 'cardsub'; s1.textContent = v.channel || '';
-    tx.appendChild(tt); tx.appendChild(s1);
-    meta.appendChild(av); meta.appendChild(tx);
-    card.appendChild(tw); card.appendChild(meta);
-    card.onclick = function () { play({ id: v.id, title: v.title, channel: v.channel, channelId: v.channelId }); };
-    return card;
-  }
   function ytShowSubscriptions() {
     var grid = $('grid');
     grid.innerHTML = ''; setStatus('Your subscriptions…');
@@ -2050,7 +2007,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       items.forEach(function (p) {
         var vid = p.contentDetails && p.contentDetails.videoId;
         if (!vid) return;
-        grid.appendChild(ytVideoCard({ id: vid, title: p.snippet.title, channel: p.snippet.videoOwnerChannelTitle || '', channelId: p.snippet.videoOwnerChannelId || '' }));
+        var card = buildCard({ id: vid, title: p.snippet.title, channel: p.snippet.videoOwnerChannelTitle || '', channelId: p.snippet.videoOwnerChannelId || '' });
+        if (card) grid.appendChild(card);
       });
     }).catch(function () { setStatus('Could not load ' + label + '.'); });
   }
@@ -2089,7 +2047,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   // Sign-in card boot: hidden entirely when the server has no OAuth
   // client configured; the cookie-based personal chips still work.
-  fetch(withKey('/api/v2/youtube/oauth-status')).then(function (r) { return r.json(); }).then(function (d) {
+  fetch('/api/v2/youtube/oauth-status').then(function (r) { return r.json(); }).then(function (d) {
     if (!d || !d.configured) { ytAuthRender('hidden'); return; }
     if (ytSignedIn()) ytLoadAccount();
     else ytAuthRender('signed-out');
@@ -2098,7 +2056,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // ---- Jellyfin tab ---------------------------------------------------
   var jfSess = null;
   try { jfSess = JSON.parse(localStorage.getItem('jfSession') || 'null'); } catch (e) {}
-  var jfBooted = false, jfPlayCtx = null, jfProgTimer = null;
+  if (jfSess && jfSess.env) jfSess = null; // legacy env sessions are gone; form sign-in only
+  var jfPlayCtx = null, jfProgTimer = null;
 
   function jfSid() { return jfSess && jfSess.session ? jfSess.session : ''; }
   function jfQ(extra) {
@@ -2128,7 +2087,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     else if (it.backdropTag) artPick = { id: it.id, type: 'Backdrop' };
     if (artPick) {
       var img = document.createElement('img'); img.alt = ''; img.loading = 'lazy';
-      img.src = withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(artPick.id) + '&type=' + artPick.type + '&maxWidth=' + (wide ? 640 : 342)));
+      img.src = jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(artPick.id) + '&type=' + artPick.type + '&maxWidth=' + (wide ? 640 : 342));
       art.appendChild(img);
     }
     if (it.playedPct != null && it.playedPct > 0 && it.playedPct < 100) {
@@ -2153,16 +2112,6 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   function jfTabShown() {
     if (jfSess) { $('jfConnect').hidden = true; $('jfAccount').hidden = false; $('jfHome').hidden = false; jfLoadHome(); }
-    else if (!jfBooted) {
-      // A server-side env connection also counts as connected.
-      fetch(withKey('/api/v2/providers')).then(function (r) { return r.json(); }).then(function (p) {
-        if (p && p.providers && p.providers.jellyfin && p.providers.jellyfin.ready) {
-          jfSess = { session: '', env: true, userName: '', serverName: 'Jellyfin', url: p.providers.jellyfin.url || '' };
-          $('jfConnect').hidden = true; $('jfAccount').hidden = false; $('jfHome').hidden = false; jfLoadHome();
-        }
-      }).catch(function () {});
-    }
-    jfBooted = true;
   }
   // Continue Watching / Next Up only. Refreshed every time the
   // Jellyfin home becomes visible again — after playback the
@@ -2173,7 +2122,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!shelves) return;
     shelves.innerHTML = '';
     [['/api/v2/jellyfin/resume', 'Continue watching'], ['/api/v2/jellyfin/nextup', 'Next up']].forEach(function (pair) {
-      fetch(withKey(jfQ(pair[0]))).then(function (r) { return r.json(); }).then(function (d) {
+      fetch(jfQ(pair[0])).then(function (r) { return r.json(); }).then(function (d) {
         if (!d || !d.ok || !d.items || !d.items.length) return;
         var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = pair[1];
         var row = document.createElement('div'); row.className = 'shelf';
@@ -2184,16 +2133,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   function jfLoadHome() {
     // Signed-in account card: same shape as the YouTube signed-in
-    // card (avatar, name, server line, Sign out). Env sessions have
-    // no sign-out — the server owns that connection.
+    // card (avatar, name, server line, Sign out).
     $('jfAcctName').textContent = jfSess.userName ? jfSess.userName : 'Jellyfin';
     $('jfAcctAv').textContent = (jfSess.userName || 'J').charAt(0).toUpperCase();
     $('jfAcctSrv').textContent = jfSess.serverName ? (jfSess.serverName + ' · ' + (jfSess.url || '')) : (jfSess.url || '');
-    $('jfSignOut').style.display = jfSess.env ? 'none' : '';
     jfLoadShelves();
     var chips = $('jfLibChips');
     chips.innerHTML = '';
-    fetch(withKey(jfQ('/api/v2/jellyfin/libraries'))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ('/api/v2/jellyfin/libraries')).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load libraries — the Jellyfin session may have expired. Disconnect and reconnect.'; return; }
       d.libraries.forEach(function (lib, i) {
         var b = document.createElement('button');
@@ -2223,7 +2170,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var sort = $('jfSort').value || 'added';
     var url = '/api/v2/jellyfin/items?library=' + encodeURIComponent(lib.id) + '&sort=' + encodeURIComponent(sort) +
       (kind ? '&kind=' + kind : '');
-    fetch(withKey(jfQ(url))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ(url)).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load ' + lib.name + '.'; return; }
       $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing in ' + lib.name + ' yet.');
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
@@ -2231,13 +2178,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
   $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
   function jfDoSearch(q) {
-    q = String(q == null ? $('q').value : q).trim();
+    q = String(q || '').trim();
     if (!q) return;
     var grid = $('jfGrid');
     grid.innerHTML = '';
     $('jfSortRow').hidden = true;
     $('jfStatus').textContent = 'Searching for "' + q + '"…';
-    fetch(withKey(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q)))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ('/api/v2/jellyfin/search?q=' + encodeURIComponent(q))).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { $('jfStatus').textContent = 'Search failed.'; return; }
       $('jfStatus').textContent = d.items.length ? (d.items.length + ' result' + (d.items.length === 1 ? '' : 's') + ' for "' + q + '"') : ('Nothing found for "' + q + '".');
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
@@ -2252,7 +2199,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var jfDetailId = null;
   function jfImgUrl(id, type, tag, maxW) {
     if (!tag) return '';
-    return withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW));
+    return jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW);
   }
   function jfOpenDetail(id, card) {
     jfDetailId = id;
@@ -2283,7 +2230,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seasonsFired = false;
     if (card && card.type === 'Series') { seasonsFired = true; jfLoadSeasons(id); }
     jfLoadSimilar(id);
-    fetch(withKey(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
       if (jfDetailId !== id) return;
       if (!d || !d.ok) {
         // Keep the instant page usable; only the missing parts fail.
@@ -2448,7 +2395,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
       watchedBtn.onclick = function () {
         var next = !it.played;
-        fetch(withKey('/api/v2/jellyfin/played'), {
+        fetch('/api/v2/jellyfin/played', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
         }).then(function (r) { return r.json(); }).then(function (d) {
@@ -2464,7 +2411,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
       favBtn.onclick = function () {
         var next = !it.favourite;
-        fetch(withKey('/api/v2/jellyfin/favourite'), {
+        fetch('/api/v2/jellyfin/favourite', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
         }).then(function (r) { return r.json(); }).then(function (d) {
@@ -2492,7 +2439,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     btns.appendChild(togRow);
   }
   function jfLoadSimilar(id) {
-    fetch(withKey(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
       if (jfDetailId !== id || !d || !d.ok || !d.items || !d.items.length) return;
       var box = $('jfSimilarBox');
       box.innerHTML = '';
@@ -2505,7 +2452,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function jfLoadSeasons(id) {
     var box = $('jfSeriesBox');
     box.innerHTML = '';
-    fetch(withKey(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+    fetch(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
       if (jfDetailId !== id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
       var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
       box.appendChild(h);
@@ -2532,7 +2479,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     // Sequence guard: rapid season-chip clicks race their fetches;
     // only the latest click's response may render.
     var seq = (list._jfSeq = (list._jfSeq || 0) + 1);
-    fetch(withKey(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId) + '&season=' + encodeURIComponent(seasonId))))
+    fetch(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId) + '&season=' + encodeURIComponent(seasonId)))
       .then(function (r) { return r.json(); }).then(function (d) {
         if (jfDetailId !== seriesId || list._jfSeq !== seq || !d || !d.ok) return;
         d.episodes.forEach(function (ep) {
@@ -2592,7 +2539,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!url || !user) { $('jfErr').textContent = 'Server address and username are required.'; return; }
     $('jfConnectBtn').disabled = true;
     $('jfConnectBtn').textContent = 'Connecting…';
-    fetch(withKey('/api/v2/jellyfin/connect'), {
+    fetch('/api/v2/jellyfin/connect', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: url, username: user, password: pass, deviceId: jfBrowserDeviceId() }),
     }).then(function (r) { return r.json(); }).then(function (d) {
@@ -2616,7 +2563,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var sid = jfSid();
     jfSess = null;
     try { localStorage.removeItem('jfSession'); } catch (e) {}
-    if (sid) fetch(withKey('/api/v2/jellyfin/disconnect'), {
+    if (sid) fetch('/api/v2/jellyfin/disconnect', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jf: sid }),
     }).catch(function () {});
@@ -2631,7 +2578,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var pos = (wcActive && wcPlayer) ? wcPlayer.position() : (jfPlayCtx.lastPos || 0);
     jfPlayCtx.lastPos = pos;
     try {
-      fetch(withKey('/api/v2/jellyfin/progress'), {
+      fetch('/api/v2/jellyfin/progress', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: event === 'stop',
         body: JSON.stringify({ jf: jfSid(), itemId: jfPlayCtx.itemId, playSessionId: jfPlayCtx.playSessionId, positionSec: pos, event: event, paused: !!(wcPlayer && wcPlayer.paused) }),
       }).catch(function () {});

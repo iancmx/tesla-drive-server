@@ -7,7 +7,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Tesla Probe V2</title>
+<title>TeslaDrive Probe</title>
 <style>
 body{background:#0a0a0f;color:#e0e0e0;font-family:sans-serif;padding:15px;font-size:14px}
 h1{color:#00d4ff;text-align:center;font-size:1.2rem}
@@ -25,43 +25,43 @@ h1{color:#00d4ff;text-align:center;font-size:1.2rem}
 </head>
 <body>
 
-<h1>Tesla Probe V2</h1>
+<h1>TeslaDrive Probe</h1>
 
-<div id="status" class="block" style="text-align:center;font-weight:600;">
+<div class="block" style="text-align:center;font-weight:600;">
   <span id="st">...</span>
 </div>
 
-<div id="section-ua" class="block">
+<div class="block">
   <b>User-Agent</b><br>
   <span id="ua" class="mono">...</span>
 </div>
 
-<div id="section-engine" class="block">
+<div class="block">
   <b>Engine</b><br>
   <span id="eng" class="mono">...</span>
 </div>
 
-<div id="section-apis" class="block">
+<div class="block">
   <b>APIs</b><br>
   <div id="apis" style="font-size:.78rem;"></div>
 </div>
 
-<div id="section-codecs" class="block">
+<div class="block">
   <b>Codecs</b><br>
   <span id="codecs" class="mono">...</span>
 </div>
 
-<div id="section-webcodecs" class="block">
-  <b>WebCodecs decode (v2 player gate)</b><br>
+<div class="block">
+  <b>WebCodecs decode (TeslaDrive player)</b><br>
   <div id="webcodecs" style="font-size:.78rem;"><span class="gray">Testing…</span></div>
 </div>
 
-<div id="section-webgl" class="block">
+<div class="block">
   <b>WebGL</b><br>
   <span id="webgl" class="mono">...</span>
 </div>
 
-<div id="section-mic" class="block">
+<div class="block">
   <b>Microphone</b>
   <button class="btn" id="btnMic">TEST MICROPHONE</button>
   <div id="micResult" class="mono" style="color:#888;"></div>
@@ -159,7 +159,7 @@ try {
   document.getElementById('webgl').textContent = 'WebGL Error: ' + e.message;
 }
 
-// ===== WEBCODECS (real config support — the v2 gate) =====
+// ===== WEBCODECS (real config support — the TeslaDrive player) =====
 // Presence of the VideoDecoder class says nothing; what matters is
 // whether this browser will actually configure a decoder for the
 // H.264/AAC profiles YouTube serves. Results land in window.__wc so
@@ -209,10 +209,10 @@ window.__wc = { done: false };
     checks.push(Promise.resolve(false));
   }
   if (typeof MediaSource !== 'undefined') {
-    row('MediaSource (MSE fallback)', 'YES');
+    row('MediaSource (MSE)', 'YES');
     row('MSE avc1+mp4a', MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"') ? 'YES' : 'NO');
   } else {
-    row('MediaSource (MSE fallback)', 'NO');
+    row('MediaSource (MSE)', 'NO');
   }
   Promise.all(checks).then(function (res) {
     var anyVideo = res.slice(0, 3).some(Boolean);
@@ -220,8 +220,6 @@ window.__wc = { done: false };
     finish();
   });
 })();
-
-setStatus('Diagnostic complete', '#4ade80');
 
 // ===== MIC TEST =====
 document.getElementById('btnMic').onclick = function () {
@@ -246,7 +244,7 @@ document.getElementById('btnReport').onclick = function () {
   var rp = document.getElementById('reportBox');
   rp.style.display = 'block';
   rp.textContent = [
-    '=== TESLA PROBE REPORT ===',
+    '=== TESLADRIVE PROBE REPORT ===',
     'Timestamp: ' + new Date().toISOString(),
     'User-Agent: ' + uaStr,
     'isTesla: ' + isTesla,
@@ -273,7 +271,7 @@ document.getElementById('btnReport').onclick = function () {
     'VideoDecoder: ' + (typeof VideoDecoder !== 'undefined'),
     'ImageBitmap: ' + (typeof createImageBitmap !== 'undefined'),
     '',
-    '=== WebCodecs config support (v2 gate) ===',
+    '=== WebCodecs config support (TeslaDrive player) ===',
     ...((window.__wc && window.__wc.rows) || []).map(function (r) { return '  ' + r[0] + ': ' + r[1]; }),
   ].join('\n');
   this.textContent = 'REPORT READY';

@@ -1,12 +1,15 @@
 /*
- * WCPlayer — pass-through WebCodecs player (v2 engine).
+ * WCPlayer — WebCodecs player (v2 engine).
  *
- * Plays the source's own H.264/AAC fragmented MP4: a thin proxy on
- * the server relays the bytes, this file demuxes them with mp4box.js
- * (BSD-3-Clause, vendored beside this file) and decodes with
- * WebCodecs, rendering video to <canvas> and audio through WebAudio.
- * Nothing is transcoded and no <video> element is used, so nothing
- * here is affected by the car's out-of-Park video pause.
+ * Demuxes fragmented MP4 with mp4box.js (BSD-3-Clause, vendored
+ * beside this file) and decodes H.264/AAC with WebCodecs,
+ * rendering video to <canvas> and audio through WebAudio. The
+ * bytes come from whatever the server hands it — direct files,
+ * the HLS fMP4 feeder, or the live remux pipe — and some of
+ * those paths remux or transcode server-side before the bytes
+ * reach here; this file only demuxes and decodes what arrives.
+ * No <video> element is used, so nothing here is affected by
+ * the car's out-of-Park video pause.
  *
  * Clean-room implementation written for this project.
  *
@@ -378,7 +381,6 @@
     this.framesRendered = 0;
     this.buffering = false;
     this._raf = 0;
-    this._lastConfigGen = 0;
   }
 
   WCPlayer.supported = function () {
@@ -388,8 +390,59 @@
       .catch(function () { return false; });
   };
 
-  WCPlayer.prototype.load = function (info, startSec) {
+  // Build (and start) the TrackFeeds for a streamInfo: one combined
+  // 'av' feed, or separate video/audio feeds. Used by load() and by
+  // seekTo()'s from-zero fallback, which previously carried its own
+  // copy of this construction. The copies had diverged: the fallback
+  // never set timeOffsetUs/absoluteTs, so a from-zero restart of a
+  // remux/HLS stream would have rebased chunk timestamps to ~0
+  // instead of the source's absolute timeline. This helper follows
+  // load()'s version for both callers — the fallback gaining
+  // timeOffsetUs/absoluteTs is a deliberate fix of that divergence.
+  WCPlayer.prototype._makeFeeds = function (info) {
     var self = this;
+    var byKind = {};
+    (info.tracks || []).forEach(function (t) { byKind[t.kind] = t; });
+    var feedHooks = {
+      onTrackReady: function (kind, cfg) { self._onTrackReady(kind, cfg); },
+      onChunk: function (kind, chunk) { self._onChunk(kind, chunk); },
+      onEnded: function () { self._maybeEnded(); },
+      onError: function (e) { self._fatal(e); },
+      queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
+    };
+    var feeds = [];
+    if (byKind.av) {
+      var fav = new TrackFeed(this._abs(byKind.av.url), feedHooks);
+      fav.carriesVideo = true;
+      fav.fragments = byKind.av.fragments || null;
+      feeds.push(fav);
+    } else {
+      if (byKind.video) {
+        var fv = new TrackFeed(this._abs(byKind.video.url), feedHooks);
+        fv.carriesVideo = true;
+        fv.fragments = byKind.video.fragments || null;
+        feeds.push(fv);
+      }
+      if (byKind.audio) {
+        var fa = new TrackFeed(this._abs(byKind.audio.url), feedHooks);
+        fa.fragments = byKind.audio.fragments || null;
+        feeds.push(fa);
+      }
+    }
+    // A remuxed stream's bytes start at ~0 but its content starts
+    // mid-timeline; the server reports that offset so chunk
+    // timestamps (and therefore position, gating, captions and
+    // progress) stay on the source's absolute timeline.
+    var offsetUs = info.absoluteTs ? 0 : Math.round((info.timeOffset || 0) * 1e6);
+    feeds.forEach(function (f) {
+      f.timeOffsetUs = offsetUs;
+      f.absoluteTs = !!info.absoluteTs;
+      f.start();
+    });
+    return feeds;
+  };
+
+  WCPlayer.prototype.load = function (info, startSec) {
     this.info = info;
     this.duration = (typeof info.duration === 'number' && info.duration > 0) ? info.duration : null;
     this.pausedPos = Math.max(0, startSec || 0);
@@ -409,44 +462,7 @@
       this.gain = this.audioCtx.createGain();
       this.gain.connect(this.audioCtx.destination);
     } catch (e) { /* clock falls back to performance.now */ }
-    var tracks = info.tracks || [];
-    var byKind = {};
-    tracks.forEach(function (t) { byKind[t.kind] = t; });
-    var feedHooks = {
-      onTrackReady: function (kind, cfg) { self._onTrackReady(kind, cfg); },
-      onChunk: function (kind, chunk) { self._onChunk(kind, chunk); },
-      onEnded: function () { self._onFeedEnded(); },
-      onError: function (e) { self._fatal(e); },
-      queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
-    };
-    if (byKind.av) {
-      var fav = new TrackFeed(this._abs(byKind.av.url), feedHooks);
-      fav.carriesVideo = true;
-      fav.fragments = byKind.av.fragments || null;
-      this.feeds.push(fav);
-    } else {
-      if (byKind.video) {
-        var fv = new TrackFeed(this._abs(byKind.video.url), feedHooks);
-        fv.carriesVideo = true;
-        fv.fragments = byKind.video.fragments || null;
-        this.feeds.push(fv);
-      }
-      if (byKind.audio) {
-        var fa = new TrackFeed(this._abs(byKind.audio.url), feedHooks);
-        fa.fragments = byKind.audio.fragments || null;
-        this.feeds.push(fa);
-      }
-    }
-    // A remuxed stream's bytes start at ~0 but its content starts
-    // mid-timeline; the server reports that offset so chunk
-    // timestamps (and therefore position, gating, captions and
-    // progress) stay on the source's absolute timeline.
-    var offsetUs = info.absoluteTs ? 0 : Math.round((info.timeOffset || 0) * 1e6);
-    this.feeds.forEach(function (f) {
-      f.timeOffsetUs = offsetUs;
-      f.absoluteTs = !!info.absoluteTs;
-      f.start();
-    });
+    this.feeds = this._makeFeeds(info);
     this._raf = requestAnimationFrame(this._render.bind(this));
     // The user tapped play to get here: start as soon as media flows.
     this.play();
@@ -742,7 +758,6 @@
     this.audioOut = [];
     this.sources.forEach(function (s) { try { s.stop(); } catch (e) {} });
     this.sources = [];
-    var rapTimes = [];
     var videoRap = null;
     var indexSeekOk = true;
     // Byte jump first: when every feed has a segment index and its
@@ -766,43 +781,14 @@
       this.feeds.forEach(function (f) {
         var rt = f.seekTo(target);
         if (rt == null) indexSeekOk = false;
-        else { rapTimes.push(rt); if (f.carriesVideo) videoRap = rt; }
+        else if (f.carriesVideo) videoRap = rt;
       });
     }
     if (!indexSeekOk) {
       // No usable index: restart the feeds from zero and decode-drop
       // up to the target (correct, just slower for deep seeks).
       this.feeds.forEach(function (f) { f.destroy(); });
-      this.feeds = [];
-      var feedHooks = {
-        onTrackReady: function (k, c) { self._onTrackReady(k, c); },
-        onChunk: function (k, c) { self._onChunk(k, c); },
-        onEnded: function () { self._onFeedEnded(); },
-        onError: function (e) { self._fatal(e); },
-        queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
-      };
-      var tracks = (this.info && this.info.tracks) || [];
-      var byKind = {};
-      tracks.forEach(function (t) { byKind[t.kind] = t; });
-      if (byKind.av) {
-        var fav2 = new TrackFeed(this._abs(byKind.av.url), feedHooks);
-        fav2.carriesVideo = true;
-        fav2.fragments = byKind.av.fragments || null;
-        this.feeds.push(fav2);
-      } else {
-        if (byKind.video) {
-          var fv2 = new TrackFeed(this._abs(byKind.video.url), feedHooks);
-          fv2.carriesVideo = true;
-          fv2.fragments = byKind.video.fragments || null;
-          this.feeds.push(fv2);
-        }
-        if (byKind.audio) {
-          var fa2 = new TrackFeed(this._abs(byKind.audio.url), feedHooks);
-          fa2.fragments = byKind.audio.fragments || null;
-          this.feeds.push(fa2);
-        }
-      }
-      this.feeds.forEach(function (f) { f.start(); });
+      this.feeds = this._makeFeeds(this.info || {});
     }
     // Rebuild chunk cursors: everything queued from before the seek
     // belongs to the old timeline position.
@@ -852,11 +838,7 @@
     });
     if (idx > (this._chase.rap || 0)) this._chase.rap = idx;
     if (idx >= target - 0.5) {
-      var rap = null;
-      this.feeds.forEach(function (f) {
-        var rt = f.seekTo(target);
-        if (rt != null && f.carriesVideo) rap = rt;
-      });
+      this.feeds.forEach(function (f) { f.seekTo(target); });
       this._clearChase();
     } else if (this._chase.tries >= 90) {
       // ~90s without arrival (very slow network): land on the best
@@ -880,18 +862,13 @@
   };
 
   WCPlayer.prototype.stats = function () {
-    return { framesRendered: this.framesRendered, bufferedAhead: this.bufferedAhead() };
+    return { framesRendered: this.framesRendered };
   };
 
   WCPlayer.prototype._closeDecoder = function (which) {
     var d = which === 'v' ? this.vdec : this.adec;
     if (d) { try { d.close(); } catch (e) {} }
     if (which === 'v') this.vdec = null; else this.adec = null;
-  };
-
-  WCPlayer.prototype._onFeedEnded = function () {
-    if (this.destroyed) return;
-    this._maybeEnded();
   };
 
   WCPlayer.prototype._maybeEnded = function () {

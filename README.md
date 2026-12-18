@@ -29,8 +29,9 @@ Jellyfin ─► your Jellyfin server provides a direct-play stream
                 ─► <canvas> picture + WebAudio sound
 ```
 
-- **Nothing is transcoded.** The car's own hardware decoder plays the
-  original streams (up to 1080p), so playback starts almost instantly,
+- **H.264/AAC is never transcoded on the main paths.** The car's own
+  hardware decoder plays the original streams (up to 1080p), so
+  playback starts almost instantly,
   seeking and pausing behave like a real player (pause keeps
   buffering; resume is instant), and the server does almost no CPU
   work per stream.
@@ -48,10 +49,12 @@ Jellyfin ─► your Jellyfin server provides a direct-play stream
 
 ### Limitations
 
-- **Live streams are not supported yet** — the player is built for
-  on-demand video; the client detects live streams and says so.
-- A Jellyfin item whose file isn't H.264-in-MP4 may not play; letting
-  Jellyfin transcode it to H.264 MP4 (its own job) is the workaround.
+- **Live streams play** (YouTube live, with read-only live chat),
+  running roughly 15–20 seconds behind the live edge; seeking is
+  disabled while live.
+- A Jellyfin item whose file isn't H.264/AAC is handled by the
+  server's HLS feeder or, as a last resort, an ffmpeg remux pipe
+  that re-encodes to H.264/AAC — CPU-heavy for 1080p HEVC.
 - Playback depends on the car browser's WebCodecs support. Open
   `/probe/` in the car to check ("WebCodecs player possible: YES").
 
@@ -76,16 +79,17 @@ forwarding to the container's port 8742, with Let's Encrypt + Force
 SSL. Plain HTTP proxying is enough; no WebSocket support is required
 anymore. Cloudflare in front works too (SSL mode Full (Strict)).
 
-Open `https://your-host/youtube-client/` in the car.
+Open `https://your-host/` in the car. (The original
+`/youtube-client/` path still works as a legacy alias.)
 
 ## Configuration (environment / `.env`)
 
 | Variable | Purpose |
 | --- | --- |
-| `TESLA_ACCESS_TOKEN` | Shared-secret gate for the whole server. Strongly recommended when publicly reachable. First visit: `https://your-host/youtube-client/?key=<token>` plants a cookie. |
-| `YT_DLP_COOKIES` | Path to a Netscape `cookies.txt` (e.g. `/config/cookies.txt`). Used **only** for the personalized feed chips (For You, Subscriptions, Watch Later, Liked, History) — never for playback. |
+| `TESLA_ACCESS_TOKEN` | Shared-secret gate for the whole server. Strongly recommended when publicly reachable. First visit: `https://your-host/?key=<token>` plants a cookie. |
+| `YT_DLP_COOKIES` | Path to a Netscape `cookies.txt` (e.g. `/config/cookies.txt`). Used for the personalized home feed/search and feed chips (Subscriptions, Watch Later, Liked, History) — never for playback resolves. |
 | `YT_OAUTH_CLIENT_ID` / `YT_OAUTH_CLIENT_SECRET` | Enable YouTube sign-in (below). |
-| `JELLYFIN_URL` + `JELLYFIN_API_KEY` (or `JELLYFIN_USER` / `JELLYFIN_PASSWORD`) | Optional: pre-configure Jellyfin so the tab connects without typing credentials in the car. The in-app connect form works either way. |
+| _(Jellyfin)_ | No env config: connect from the in-app form (server + username + password). The password is used once and never stored; the session token is kept server-side. |
 | `PORT` / `HOST` | Listen port (default 8742) / bind address (default 127.0.0.1; Docker sets 0.0.0.0). |
 | `TLS_CERT` / `TLS_KEY` | Optional built-in HTTPS (PEM paths). A reverse proxy is the usual setup. |
 
@@ -132,15 +136,15 @@ and resume where you left off (stored only in the car browser).
 - Set `TESLA_ACCESS_TOKEN`: without it, anyone who finds your hostname
   can use your server (and your home IP) as a YouTube proxy.
 - Your `cookies.txt` is a login session for your YouTube account.
-  Keep it on your own server only; it is used solely for feed reads.
+  Keep it on your own server only; it is used solely for feed/home reads.
 - The container runs as the non-root `node` user.
 
 ## API sketch
 
-Browse: `GET /api/search`, `/api/trending`, `/api/info`,
+Browse: `GET /api/v2/search`, `/api/trending`, `/api/info`,
 `/api/channel`, `/api/feed?kind=`, `/api/session`.
-Playback (v2): `GET /api/v2/providers`,
-`GET /api/v2/stream-info?provider=youtube&v=<id>[&quality=720]`,
+Playback (v2): `GET /api/v2/stream-info?provider=youtube&v=<id>[&quality=720]`,
+`GET /api/v2/home`, `GET /api/v2/live-chat?v=<id>`,
 `GET|HEAD /api/v2/media/:token`, `GET /api/v2/captions/:token`,
 `GET /api/v2/jellyfin/{libraries,items,resume,image}`,
 `GET /api/v2/jellyfin/stream-info?id=<itemId>`,

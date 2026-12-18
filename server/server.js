@@ -4,12 +4,16 @@
  * Architecture adapted from tesla-video-drive by madpowah (MIT License)
  * https://github.com/madpowah/tesla-video-drive
  *
- * Modern pass-through design (docs/ARCHITECTURE-V2.md): the server never
- * transcodes. It resolves streams with yt-dlp, brokers the YouTube
- * device-flow sign-in and Jellyfin sessions, and relays media bytes with
- * Range support through /api/v2/media/:token. The car browser demuxes
- * and decodes H.264/AAC itself with WebCodecs and renders to <canvas>
- * (a <video> element would be paused by the car in Drive).
+ * Modern pass-through design (docs/ARCHITECTURE-V2.md): H.264/AAC is
+ * never transcoded on the main paths. The server resolves streams
+ * with yt-dlp, brokers the YouTube device-flow sign-in and Jellyfin
+ * sessions, and relays media bytes with Range support through
+ * /api/v2/media/:token — including an HLS fMP4 feeder, a live ffmpeg
+ * remux pipe (stream-copy), subtitle extraction, and a Jellyfin
+ * remux pipe that re-encodes non-H.264 (e.g. HEVC) video to H.264.
+ * The car browser demuxes and decodes H.264/AAC itself with
+ * WebCodecs and renders to <canvas> (a <video> element would be
+ * paused by the car in Drive).
  *
  * Security notes:
  *  - All yt-dlp invocations use execFile with argument ARRAYS. No user
@@ -55,13 +59,16 @@ const YT_DLP_COOKIES = process.env.YT_DLP_COOKIES || '';
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const WATCH_URL = (id) => 'https://www.youtube.com/watch?v=' + id;
 
-// Cookies are used ONLY for the personalized feeds (/api/feed) — never
-// for playback resolves, info, search, trending or channel listings.
-// Deliberate split (Ian, 2026-11-13): his exported cookies.txt broke
-// every stream resolve (videos looped Buffering -> Reconnecting with
-// zero data and no ffmpeg error) while feed reads were unaffected.
-// Keeping cookies out of the loading path means a stale or malformed
-// file can only ever cost the personalized chips, never playback.
+// Cookies are used ONLY for the personalized surfaces — the
+// /api/feed chips (yt-dlp --cookies below) and the youtubei home
+// feed/search in v2.js, which builds a Cookie header from the same
+// cookies.txt. Never for playback resolves, info, trending or
+// channel listings. Deliberate split (Ian, 2026-11-13): his exported
+// cookies.txt broke every stream resolve (videos looped Buffering ->
+// Reconnecting with zero data and no ffmpeg error) while feed reads
+// were unaffected. Keeping cookies out of the loading path means a
+// stale or malformed file can only ever cost the personalized
+// chips/home feed, never playback.
 function feedCookieArgs() {
   // Only pass --cookies when the file actually exists: yt-dlp hard-fails on
   // a missing cookies file, and Docker/compose set YT_DLP_COOKIES by default
@@ -186,12 +193,12 @@ function isAuthed(req) {
 }
 const LOCKED_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">' +
   '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-  '<title>Locked — Tesla YouTube Drive</title><style>' +
+  '<title>Locked — TeslaDrive</title><style>' +
   'body{background:#0b0b0f;color:#eee;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}' +
   '.box{text-align:center;padding:24px;max-width:420px}h1{font-size:22px}p{color:#999;font-size:15px}' +
   'input{font-size:18px;padding:14px;border-radius:10px;border:1px solid #333;background:#17171d;color:#eee;width:100%;box-sizing:border-box;margin:14px 0}' +
   'button{font-size:18px;padding:14px 28px;border-radius:10px;border:0;background:#e50914;color:#fff;width:100%;cursor:pointer}' +
-  '</style></head><body><div class="box"><h1>🔒 Tesla YouTube Drive</h1>' +
+  '</style></head><body><div class="box"><h1>🔒 TeslaDrive</h1>' +
   '<p>This server is access-gated. Enter the access key once — this browser will remember it.</p>' +
   '<form method="GET" action="/"><input name="key" type="password" placeholder="Access key" autocomplete="off" autofocus>' +
   '<button type="submit">Unlock</button></form></div></body></html>';
@@ -280,15 +287,6 @@ app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {
     'probe-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json');
   fs.writeFile(filename, JSON.stringify(req.body || {}, null, 2), (err) => {
     if (err) return res.status(500).json({ ok: false, error: 'could-not-save' });
-    // Playback stats beacons also land in the log, interleaved with the
-    // [stream #N] lines, so client decode rate / stage / drift can be
-    // read against server CPU / input / delivery at the same moment.
-    if (req.body && req.body.kind === 'stats' && req.body.data) {
-      const d = req.body.data;
-      console.log('[client] fps=' + (d.fps ?? '?') + ' arrival=' + (d.arrival ?? '?') + 'x stage=' +
-        (d.stageSec ?? '?') + 's drift=' + (d.drift ?? '?') + 's q=' + (d.quality ?? '?') +
-        ' mode=' + (d.mode ?? '?'));
-    }
     // Modern-player diagnostics: errors and stall snapshots from the
     // WebCodecs client, logged so they can be read alongside the [v2]
     // server lines after a failed play.
@@ -296,7 +294,8 @@ app.post('/api/probe-report', express.json({ limit: '1mb' }), (req, res) => {
       console.log('[client] ' + req.body.kind + ' ' + JSON.stringify(req.body.data).slice(0, 320));
     }
     // Retention: keep only the newest 50 reports (ISO names sort by age),
-    // so this unauthenticated endpoint can't fill the disk.
+    // so this endpoint (registered after the access gate) can't fill
+    // the disk.
     try {
       const files = fs.readdirSync(reportsDir).filter((f) => f.startsWith('probe-')).sort();
       while (files.length > 50) {
@@ -376,21 +375,6 @@ app.get('/api/comments', async (req, res) => {
   } catch (e) {
     console.error('[comments] v=' + id + ' failed: ' + (e.type || 'error') + (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
     res.status(502).json({ ok: false, error: e.type || 'comments-failed', detail: e.stderr || '' });
-  }
-});
-
-// ---- Search ----------------------------------------------------------------
-app.get('/api/search', async (req, res) => {
-  const q = String(req.query.q || '').trim().slice(0, 100);
-  if (!q) return res.status(400).json({ ok: false, error: 'Missing q' });
-  try {
-    const out = await ytDlp(['--flat-playlist', '--no-warnings', '-J',
-      'ytsearch20:' + q], 45000);
-    const data = JSON.parse(out);
-    const results = (data.entries || []).map(mapFlatEntry).filter(Boolean);
-    res.json({ ok: true, source: 'yt-dlp', query: q, results });
-  } catch (e) {
-    res.status(502).json({ ok: false, error: e.type || 'search-failed', detail: e.stderr || '' });
   }
 });
 
@@ -495,7 +479,7 @@ async function fetchJson(url, timeoutMs = 10000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'tesla-youtube-drive/1.0' } });
+    const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'tesladrive/1.0' } });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return await r.json();
   } finally { clearTimeout(t); }
@@ -601,7 +585,7 @@ app.get('/api/channel', async (req, res) => {
 // (remux pipe + subtitle extraction) run at once, the rest wait up
 // to 10s, then fail fast with `busy` (security audit 2026-12-14).
 const ffmpegLimit = createLimiter(2, 10000);
-registerV2(app, { ytDlp, ffmpegLimit, fetchFeed: fetchPersonalFeed });
+registerV2(app, { ytDlp, ffmpegLimit, fetchFeed: fetchPersonalFeed, mapFlatEntry });
 
 // ==========================================================================
 // HTTP(S) server

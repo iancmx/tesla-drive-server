@@ -102,4 +102,4 @@ async function validatePublicUrl(urlStr) {
   return { ok: true, url: u.toString() };
 }
 
-module.exports = { createLimiter, clientIp, ipIsPrivate, hostIsPrivate, validatePublicUrl };
+module.exports = { createLimiter, clientIp, hostIsPrivate, validatePublicUrl };

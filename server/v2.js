@@ -5,10 +5,15 @@
  * Providers resolve the source's own stream URLs, the media endpoint
  * relays byte ranges between the source and the car (media hosts send
  * no CORS headers a browser could use, so a same-origin relay is
- * required), and the client demuxes + decodes with WebCodecs. The one
- * exception: a Jellyfin source that will not serve MP4 (an MKV library
- * behind a server with no working transcoder) is remuxed on the fly —
- * stream copy into fragmented MP4, audio to AAC only when needed.
+ * required), and the client demuxes + decodes with WebCodecs. On the
+ * main paths H.264/AAC passes through untouched; the exceptions are
+ * the HLS fMP4 feeder (flattens a server's HLS transcode back into
+ * one fragmented-MP4 stream), the YouTube live remux (HLS/TS live
+ * manifests stream-copied to fragmented MP4), the Jellyfin remux pipe
+ * for a source that will not serve MP4 (stream copy into fragmented
+ * MP4, audio to AAC only when needed, HEVC video re-encoded to
+ * H.264), and ffmpeg subtitle extraction for embedded tracks the
+ * Jellyfin server will not extract itself.
  *
  * Clean-room implementation; concepts are the standard web-player
  * approach. Providers: youtube (yt-dlp), jellyfin (its own API).
@@ -93,11 +98,15 @@ async function fetchJson(urlStr, opts = {}) {
 }
 
 // ---------------------------------------------------------------------
-// registerV2(app, { ytDlp })
+// registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry })
 //   ytDlp: server.js's wrapper — (args, timeoutMs, maxBuffer) =>
 //          Promise<stdout>, rejecting with .type/.stderr on failure.
+//   ffmpegLimit: shared ffmpeg-slot limiter (see ffLimit below).
+//   fetchFeed: personalized-feed fetcher (see below).
+//   mapFlatEntry: server.js's yt-dlp flat-entry -> grid item mapper,
+//          shared so the search fallback maps entries identically.
 // ---------------------------------------------------------------------
-function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
+function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
   // fetchFeed: server.js's personalized-feed fetcher (kind) =>
   // Promise<results>; the /api/v2/home fallback reuses it instead
   // of duplicating the yt-dlp feed call. Optional — without it the
@@ -130,21 +139,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   // Byte-range seeking is impossible on a pipe: the client restarts
   // playback at the target time instead (seekMode 'restart').
   async function proxyRemux(req, res, entry) {
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Cache-Control', 'no-store');
-    if (req.method === 'HEAD') return res.end();
-    // ffmpeg slot (max 2 concurrent remux/extraction jobs): without
-    // it, parallel plays of HEVC titles could each spawn a full
-    // libx264 re-encode and pin Tower's CPU (audit 2026-12-14).
-    let releaseFfmpeg = null;
-    try {
-      releaseFfmpeg = await ffLimit.acquire();
-    } catch (e) {
-      if (!res.headersSent) res.status(503).json({ ok: false, error: 'busy', detail: 'Server is busy — try again in a moment.' });
-      return;
-    }
-    let released = false;
-    const releaseOnce = () => { if (!released) { released = true; releaseFfmpeg(); } };
     const start = Math.max(0, Number(entry.startSec) || 0);
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (start > 0) args.push('-ss', String(start));
@@ -158,28 +152,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof',
       '-frag_duration', '2000000',
       '-f', 'mp4', 'pipe:1');
-    const ff = spawn(process.env.FFMPEG || 'ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const t0 = Date.now();
-    let sent = 0;
-    let errTail = '';
-    ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-600); });
-    ff.stdout.on('data', (c) => { sent += c.length; });
-    console.log('[v2] remux start at=' + start + 's v=' + (entry.videoCodec || '?') +
-      ' a=' + (entry.audioCodec || '?') + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
-    ff.on('error', (e) => {
-      console.error('[v2] remux spawn failed: ' + e.message);
-      releaseOnce();
-      if (!res.headersSent) res.status(502).json({ ok: false, error: 'remux-unavailable' });
-      else res.destroy();
+    return proxyFfmpegRemux(req, res, {
+      // ffmpeg slot (max 2 concurrent remux/extraction jobs): without
+      // it, parallel plays of HEVC titles could each spawn a full
+      // libx264 re-encode and pin Tower's CPU (audit 2026-12-14).
+      limiter: ffLimit, label: 'remux', args,
+      startLog: '[v2] remux start at=' + start + 's v=' + (entry.videoCodec || '?') +
+        ' a=' + (entry.audioCodec || '?') + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })(),
+      doneLog: 'remux done',
     });
-    ff.on('close', (code) => {
-      console.log('[v2] remux done code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
-        (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
-      releaseOnce();
-      if (!res.writableEnded) res.end();
-    });
-    ff.stdout.pipe(res);
-    req.on('close', () => { releaseOnce(); try { ff.kill('SIGKILL'); } catch (e) {} });
   }
 
 
@@ -202,18 +183,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   // ends the pipe (the client cannot tell them apart yet), but the
   // exit code is logged here so it stays visible.
   async function proxyLiveRemux(req, res, entry) {
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Cache-Control', 'no-store');
-    if (req.method === 'HEAD') return res.end();
-    let releaseFfmpeg = null;
-    try {
-      releaseFfmpeg = await liveFfLimit.acquire();
-    } catch (e) {
-      if (!res.headersSent) res.status(503).json({ ok: false, error: 'busy', detail: 'Server is busy — try again in a moment.' });
-      return;
-    }
-    let released = false;
-    const releaseOnce = () => { if (!released) { released = true; releaseFfmpeg(); } };
     const track = entry.track === 'audio' ? 'audio' : 'video';
     // -re paces packet reads to realtime. Without it the HLS
     // demuxer dumps the whole DVR window in bursts and then waits
@@ -230,21 +199,46 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof',
       '-frag_duration', '2000000',
       '-f', 'mp4', 'pipe:1');
+    return proxyFfmpegRemux(req, res, {
+      limiter: liveFfLimit, label: 'live remux', args,
+      startLog: '[v2] live remux start track=' + track + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })(),
+      doneLog: 'live remux done track=' + track,
+    });
+  }
+
+  // Shared skeleton for the two ffmpeg remux pipes above: headers,
+  // HEAD, limiter slot (busy -> 503), spawn, stderr-tail logging,
+  // pipe to the client, SIGKILL on client disconnect. The callers
+  // own everything kind-specific: limiter choice, ffmpeg args, and
+  // the exact log lines (label / startLog / doneLog).
+  async function proxyFfmpegRemux(req, res, { limiter, label, args, startLog, doneLog }) {
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') return res.end();
+    let releaseFfmpeg = null;
+    try {
+      releaseFfmpeg = await limiter.acquire();
+    } catch (e) {
+      if (!res.headersSent) res.status(503).json({ ok: false, error: 'busy', detail: 'Server is busy — try again in a moment.' });
+      return;
+    }
+    let released = false;
+    const releaseOnce = () => { if (!released) { released = true; releaseFfmpeg(); } };
     const ff = spawn(process.env.FFMPEG || 'ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const t0 = Date.now();
     let sent = 0;
     let errTail = '';
     ff.stderr.on('data', (c) => { errTail = (errTail + c.toString()).slice(-600); });
     ff.stdout.on('data', (c) => { sent += c.length; });
-    console.log('[v2] live remux start track=' + track + ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
+    console.log(startLog);
     ff.on('error', (e) => {
-      console.error('[v2] live remux spawn failed: ' + e.message);
+      console.error('[v2] ' + label + ' spawn failed: ' + e.message);
       releaseOnce();
       if (!res.headersSent) res.status(502).json({ ok: false, error: 'remux-unavailable' });
       else res.destroy();
     });
     ff.on('close', (code) => {
-      console.log('[v2] live remux done track=' + track + ' code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
+      console.log('[v2] ' + doneLog + ' code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
         (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
       releaseOnce();
       if (!res.writableEnded) res.end();
@@ -690,17 +684,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   app.get('/api/v2/media/:token', proxyMedia);
   app.head('/api/v2/media/:token', proxyMedia);
 
-  // ---- providers ----------------------------------------------------
-  app.get('/api/v2/providers', (req, res) => {
-    res.json({
-      ok: true,
-      providers: {
-        youtube: { ready: true, oauth: !!((process.env.YT_OAUTH_CLIENT_ID || '') && (process.env.YT_OAUTH_CLIENT_SECRET || '')) },
-        jellyfin: { ready: jellyfinConfigured(), url: JELLYFIN_URL || null },
-      },
-    });
-  });
-
   // ---- YouTube provider --------------------------------------------
   // Resolve the DASH format set once; the refresh closures re-run the
   // same selection to mint a fresh signed URL for the same itag.
@@ -776,24 +759,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   // any failure just means the client falls back to the seek chase.
   async function fetchFragments(url) {
     try {
-      let current = url;
-      for (let hop = 0; hop < 4; hop++) {
-        const { up } = await openUpstream(current, { method: 'GET', headers: { Range: 'bytes=0-4194303' } });
-        if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location) {
-          up.resume();
-          current = new URL(up.headers.location, current).toString();
-          continue;
-        }
-        if (up.statusCode !== 200 && up.statusCode !== 206) { up.resume(); return null; }
-        const chunks = [];
-        let size = 0;
-        for await (const ch of up) {
-          chunks.push(ch); size += ch.length;
-          if (size >= 4 * 1024 * 1024) { try { up.destroy(); } catch (e) {} break; }
-        }
-        return parseSidx(Buffer.concat(chunks));
+      const { up } = await fetchUpstream(url, { headers: { Range: 'bytes=0-4194303' } });
+      if (up.statusCode !== 200 && up.statusCode !== 206) { up.resume(); return null; }
+      const chunks = [];
+      let size = 0;
+      for await (const ch of up) {
+        chunks.push(ch); size += ch.length;
+        if (size >= 4 * 1024 * 1024) { try { up.destroy(); } catch (e) {} break; }
       }
-      return null;
+      return parseSidx(Buffer.concat(chunks));
     } catch (e) { return null; }
   }
 
@@ -890,21 +864,18 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   }
 
   async function fetchText(urlStr) {
-    let current = urlStr;
-    for (let hop = 0; hop < 4; hop++) {
-      const { up } = await openUpstream(current, { method: 'GET', headers: {} });
-      if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location) {
-        up.resume();
-        current = new URL(up.headers.location, current).toString();
-        continue;
-      }
-      if (up.statusCode !== 200) { up.resume(); const err = new Error('upstream ' + up.statusCode); err.statusCode = up.statusCode; throw err; }
-      const chunks = [];
-      let size = 0;
-      for await (const ch of up) { size += ch.length; if (size > 4 * 1024 * 1024) throw new Error('caption file too large'); chunks.push(ch); }
-      return Buffer.concat(chunks).toString('utf8');
+    const { up } = await fetchUpstream(urlStr);
+    // A redirect fetchUpstream still returns means its redirect
+    // budget ran out (it follows up to 3, with the SSRF check).
+    if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location) {
+      up.resume();
+      throw new Error('too many redirects');
     }
-    throw new Error('too many redirects');
+    if (up.statusCode !== 200) { up.resume(); const err = new Error('upstream ' + up.statusCode); err.statusCode = up.statusCode; throw err; }
+    const chunks = [];
+    let size = 0;
+    for await (const ch of up) { size += ch.length; if (size > 4 * 1024 * 1024) throw new Error('caption file too large'); chunks.push(ch); }
+    return Buffer.concat(chunks).toString('utf8');
   }
 
   app.get('/api/v2/captions/:token', async (req, res) => {
@@ -930,10 +901,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   });
 
   app.get('/api/v2/stream-info', async (req, res) => {
-    const provider = String(req.query.provider || 'youtube');
-    if (provider !== 'youtube') {
-      return res.status(400).json({ ok: false, error: 'use the provider-specific stream-info endpoint' });
-    }
     const id = String(req.query.v || '');
     if (!VIDEO_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Invalid video id' });
     const quality = req.query.quality;
@@ -954,21 +921,16 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
             ' ids=' + fmts.map((f) => f.format_id).join(','));
           return res.status(422).json({ ok: false, error: 'no-live-formats', detail: 'This live stream has no H.264/AAC format the player can use.' });
         }
-        // Manifest URLs expire (~6h); the token refresh re-resolves
-        // the same itag so a long watch survives expiry. (The pipe
-        // itself does not re-resolve mid-stream — a manifest expiring
-        // mid-play ends that feed; see proxyLiveRemux.)
-        const mkLiveRefresh = (itag) => async () => {
-          const fresh = await resolveYouTubeFormats(id);
-          const f = (fresh.formats || []).find((x) => String(x.format_id) === String(itag));
-          if (!f || !f.url) throw new Error('live format gone on re-resolve');
-          return f.url;
-        };
+        // Manifest URLs expire (~6h), but the live pipe does not
+        // re-resolve mid-stream — a manifest expiring mid-play ends
+        // that feed (see proxyLiveRemux) — so live tokens carry no
+        // refresh closure: kind:'live' bypasses the generic proxy
+        // path that would invoke it.
         const heights = [...new Set((info.formats || [])
           .filter((f) => f.protocol === 'm3u8_native' && f.vcodec && f.vcodec.startsWith('avc1') && f.height)
           .map((f) => f.height))].sort((a, b) => b - a);
-        const vTok = putMediaToken({ kind: 'live', track: 'video', url: live.url, mime: 'video/mp4', refresh: mkLiveRefresh(live.format_id) });
-        const aTok = putMediaToken({ kind: 'live', track: 'audio', url: live.url, mime: 'audio/mp4', refresh: mkLiveRefresh(live.format_id) });
+        const vTok = putMediaToken({ kind: 'live', track: 'video', url: live.url, mime: 'video/mp4' });
+        const aTok = putMediaToken({ kind: 'live', track: 'audio', url: live.url, mime: 'audio/mp4' });
         console.log('[v2] stream-info live v=' + id + ' q=' + live.height + 'p itag=' + live.format_id + ' resolve=' + (Date.now() - t0) + 'ms');
         return res.json({
           ok: true, provider: 'youtube', id,
@@ -1033,7 +995,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   // messageRenderer ("Chat is disabled for this live stream") and
   // no liveChatRenderer — that is an explicit chat-disabled state,
   // not an error.
-  const LIVE_CHAT_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'; // public web-client key; prefer the one scraped from the page
+  const LIVE_CHAT_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'; // public web-client key; fallback for live-chat and home/search youtubei calls when the page scrape yields none
   const liveChatKeys = new Map(); // videoId -> {apiKey, visitorData}
   function liveChatCachePut(id, val) {
     if (liveChatKeys.size >= 20) liveChatKeys.delete(liveChatKeys.keys().next().value);
@@ -1481,24 +1443,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     return 'renderers={' + top + '} topKeys=[' + topKeys.join(',') + '] cont=' + (continuation ? 'y' : 'n') +
       ' chips=' + (chips ? 'y' : 'n') + ' nudge=' + (nudge ? 'y' : 'n');
   }
-  // yt-dlp flat-playlist entry -> grid item shape. Duplicates
-  // server.js mapFlatEntry (v2.js cannot require server.js — it
-  // requires v2.js); kept in sync by hand, same fields.
-  function mapYtDlpFlatEntry(e) {
-    if (!e || typeof e !== 'object') return null;
-    const id = e.id || (e.url && String(e.url).match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1]);
-    if (!id || !VIDEO_ID_RE.test(id)) return null;
-    return {
-      id,
-      title: String(e.title || 'Untitled'),
-      channel: String(e.channel || e.uploader || e.channel_name || ''),
-      channelId: String(e.channel_id || e.uploader_id || ''),
-      duration: (typeof e.duration === 'number' && isFinite(e.duration)) ? Math.round(e.duration) : null,
-      viewCount: (typeof e.view_count === 'number') ? e.view_count
-        : (typeof e.views === 'number' ? e.views : null),
-    };
-  }
-
   // GET /api/v2/home?continuation=<token>&chip=<params>
   // First page: signed-in home browse (FEwhat_to_watch). A chip
   // param re-browses the same feed with that chip's params.
@@ -1514,13 +1458,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     const t0 = Date.now();
     try {
       if (continuation) {
-        const { doc, signedIn } = await youtubeiPost('browse', { continuation });
+        const { doc } = await youtubeiPost('browse', { continuation });
         const parsed = ytParseBrowseDoc(doc);
         console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
         console.log('[v2] home continuation items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
         return res.json({
           ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
-          source: 'youtubei', signedIn,
+          source: 'youtubei',
           detail: parsed.items.length ? undefined : 'No more videos in this feed.',
         });
       }
@@ -1529,13 +1473,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
         // continuation token, not params: tapping it is a
         // continuation POST, and the page it returns paginates
         // through the same ?continuation= path as any other page.
-        const { doc, signedIn } = await youtubeiPost('browse', { continuation: chipToken });
+        const { doc } = await youtubeiPost('browse', { continuation: chipToken });
         const parsed = ytParseBrowseDoc(doc);
         console.log('[v2] home doc ' + ytDescribeBrowseDoc(doc));
         console.log('[v2] home chipToken items=' + parsed.items.length + ' next=' + (parsed.continuation ? 'y' : 'n') + ' in ' + (Date.now() - t0) + 'ms');
         return res.json({
           ok: true, results: parsed.items, chips: [], continuation: parsed.continuation || null,
-          source: 'youtubei', signedIn,
+          source: 'youtubei',
           detail: parsed.items.length ? undefined : 'YouTube returned no videos for this topic right now.',
         });
       }
@@ -1549,14 +1493,14 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       if (parsed.items.length) {
         return res.json({
           ok: true, results: parsed.items, chips: chip ? [] : parsed.chips,
-          continuation: parsed.continuation || null, source: 'youtubei', signedIn,
+          continuation: parsed.continuation || null, source: 'youtubei',
         });
       }
       if (chip) {
         // A chip only exists because the signed-in feed served one;
         // an empty chip page is a real empty result, not a fallback.
         return res.json({
-          ok: true, results: [], chips: [], continuation: null, source: 'youtubei', signedIn,
+          ok: true, results: [], chips: [], continuation: null, source: 'youtubei',
           detail: 'YouTube returned no videos for this topic right now.',
         });
       }
@@ -1566,7 +1510,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
           if (results && results.length) {
             console.log('[v2] home youtubei empty -> foryou items=' + results.length);
             return res.json({
-              ok: true, results, chips: [], continuation: null, source: 'foryou', signedIn,
+              ok: true, results, chips: [], continuation: null, source: 'foryou',
               detail: 'Your signed-in home feed came back empty, so this is your For You recommendations instead.',
             });
           }
@@ -1575,7 +1519,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
         }
       }
       return res.json({
-        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending', signedIn,
+        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending',
         detail: signedIn
           ? 'Your signed-in home feed came back empty and For You had nothing either — showing Trending instead.'
           : 'YouTube only serves a home feed to a signed-in session, and this server has no YouTube cookies — showing Trending instead.',
@@ -1583,7 +1527,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     } catch (e) {
       console.error('[v2] home failed: ' + e.message);
       return res.json({
-        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending', signedIn: false,
+        ok: true, results: [], chips: [], continuation: null, source: 'fallback', fallback: 'trending',
         detail: 'The YouTube home feed could not be loaded (' + e.message.slice(0, 80) + ') — showing Trending instead.',
       });
     }
@@ -1616,7 +1560,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       try {
         const out = await ytDlp(['--flat-playlist', '--no-warnings', '-J', 'ytsearch20:' + q], 45000);
         const data = JSON.parse(out);
-        const results = (data.entries || []).map(mapYtDlpFlatEntry).filter(Boolean);
+        const results = (data.entries || []).map(mapFlatEntry).filter(Boolean);
         console.log('[v2] search fallback yt-dlp items=' + results.length);
         return res.json({ ok: true, results, continuation: null, source: 'yt-dlp',
           detail: 'YouTube search was unavailable — results from yt-dlp (single batch, no more pages).' });
@@ -1627,15 +1571,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   });
 
   // ---- Jellyfin provider -------------------------------------------
-  // Two ways in: (a) env config (JELLYFIN_URL + JELLYFIN_API_KEY or
-  // JELLYFIN_USER/JELLYFIN_PASSWORD) as a standing connection, or
-  // (b) the client connects from its own form — the server performs
+  // The client connects from its own form — the server performs
   // AuthenticateByName once and keeps a session; the password is
   // used for that one call and never stored or logged.
-  const JELLYFIN_URL = (process.env.JELLYFIN_URL || '').replace(/\/+$/, '');
-  const JELLYFIN_API_KEY = process.env.JELLYFIN_API_KEY || '';
-  const JELLYFIN_USER = process.env.JELLYFIN_USER || '';
-  const JELLYFIN_PASSWORD = process.env.JELLYFIN_PASSWORD || '';
 
   function jfAuthHeader(deviceId, token) {
     let h = 'MediaBrowser Client="TeslaDrive", Device="Tesla Browser", DeviceId="' + deviceId + '", Version="2.1"';
@@ -1663,44 +1601,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
   // A jf client: { baseUrl, token, userId, keyForUrl } — keyForUrl is
   // appended as api_key to stream/image URLs (players can't always
   // set headers; Jellyfin accepts the query form).
-  const envJf = { baseUrl: JELLYFIN_URL, token: JELLYFIN_API_KEY || null, userId: null, keyForUrl: JELLYFIN_API_KEY || null, ready: null };
-  function jellyfinConfigured() {
-    return !!(JELLYFIN_URL && (JELLYFIN_API_KEY || JELLYFIN_USER));
-  }
-  async function jfEnvClient() {
-    if (envJf.userId) return envJf;
-    if (!envJf.ready) {
-      envJf.ready = (async () => {
-        try {
-          if (JELLYFIN_API_KEY) {
-            const users = await fetchJson(JELLYFIN_URL + '/Users', { headers: { 'X-Emby-Token': JELLYFIN_API_KEY } });
-            const u = (users || []).find((x) => !x.Policy || !x.Policy.IsHidden) || (users || [])[0];
-            if (!u) throw new Error('Jellyfin: no user found for API key');
-            envJf.userId = u.Id;
-            return envJf;
-          }
-          const r = await fetchJson(JELLYFIN_URL + '/Users/AuthenticateByName', {
-            method: 'POST',
-            headers: { Authorization: jfAuthHeader('tesla-drive-server', null), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ Username: JELLYFIN_USER, Pw: JELLYFIN_PASSWORD }),
-          });
-          envJf.token = r.AccessToken;
-          envJf.keyForUrl = r.AccessToken;
-          envJf.userId = r.User && r.User.Id;
-          return envJf;
-        } catch (e) {
-          // A failed login must not poison the cached promise: the
-          // next call retries instead of failing every Jellyfin
-          // request until the container restarts (e.g. Remux was
-          // briefly down, or the first attempt raced a restart).
-          envJf.ready = null;
-          throw e;
-        }
-      })();
-    }
-    return envJf.ready;
-  }
-
   const jfSessions = new Map(); // sid -> { client, userName, serverName, lastSeen }
   const JF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   const JF_LASTSEEN_SAVE_MS = 60 * 60 * 1000; // persist lastSeen at most hourly per sid
@@ -1751,19 +1651,12 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     if (stale) jfSaveSessions();
     return s.client;
   }
-  // The env connection is the standing one and wins over a saved
-  // form session: a phone can carry a stale ?jf= sid whose token
-  // Remux has since invalidated, and letting it shadow the env
-  // login leaves the app "logged in but unreachable" (seen
-  // 2026-12-14: every Jellyfin call 401'd from Remux while the
-  // env credentials were fine). Form sessions are only used when
-  // no env connection is configured.
+  // Form sessions only: the session id from the request (?jf= or
+  // body.jf) resolves through the jfSessions map; no other
+  // connection path exists.
   async function getJfClient(req) {
-    if (jellyfinConfigured()) return jfEnvClient();
     const sid = (req.query && req.query.jf) || (req.body && req.body.jf) || '';
-    const c = jfSessionClient(sid);
-    if (c) return c;
-    return null;
+    return jfSessionClient(sid);
   }
   // Full MediaBrowser auth header with the same stable DeviceId
   // used at login. The server keys per-device state off it (e.g.
@@ -1811,9 +1704,8 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     // SSRF guard (audit 2026-12-14): the address is user-supplied
     // and the server will POST credentials to it and pipe responses
     // back, so it must be a public host — never loopback, LAN or
-    // link-local. The env-configured server is trusted and skips
-    // this (it is Ian's own config, not a request parameter).
-    // Set JELLYFIN_ALLOW_PRIVATE=1 to point at a LAN server.
+    // link-local. Set JELLYFIN_ALLOW_PRIVATE=1 to point at a LAN
+    // server.
     if (process.env.JELLYFIN_ALLOW_PRIVATE !== '1') {
       const checked = await validatePublicUrl(baseUrl);
       if (!checked.ok) {
@@ -1901,15 +1793,12 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       const types = kind === 'series' ? 'Series' : kind === 'movies' ? 'Movie' : 'Movie,Episode,Video';
       const sort = String(req.query.sort || 'added');
       const sortBy = sort === 'name' ? ['SortName', 'Ascending'] : sort === 'year' ? ['ProductionYear', 'Descending'] : ['DateCreated', 'Descending'];
-      const limit = Math.min(200, Math.max(12, parseInt(req.query.limit, 10) || 100));
-      const start = Math.max(0, parseInt(req.query.start, 10) || 0);
       const q = new URLSearchParams({
         ParentId: library, Recursive: 'true',
         IncludeItemTypes: types,
         Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber,ChildCount,RecursiveChildCount',
-        SortBy: sortBy[0], SortOrder: sortBy[1], Limit: String(limit), StartIndex: String(start),
+        SortBy: sortBy[0], SortOrder: sortBy[1], Limit: '100', StartIndex: '0',
       });
-      if (req.query.q) q.set('SearchTerm', String(req.query.q));
       const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
       res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) {
@@ -1923,7 +1812,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     if (!client) return res.status(503).json({ ok: false, error: 'jellyfin-not-configured' });
     const id = String(req.query.id || '');
     const type = String(req.query.type || 'Primary');
-    if (!id || !/^(Primary|Backdrop|Thumb|Logo)$/.test(type)) return res.status(400).json({ ok: false, error: 'bad image request' });
+    if (!id || !/^(Primary|Backdrop|Thumb)$/.test(type)) return res.status(400).json({ ok: false, error: 'bad image request' });
     const maxW = Math.min(800, Math.max(80, parseInt(req.query.maxWidth, 10) || 400));
     const url = client.baseUrl + '/Items/' + encodeURIComponent(id) + '/Images/' + type +
       '?maxWidth=' + maxW + '&api_key=' + encodeURIComponent(client.keyForUrl || client.token);
@@ -2007,8 +1896,10 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       //   1. normal ask
       //   2. re-ask with direct play/stream disabled (forces a
       //      true transcode instead of a stream-copy remux)
-      //   3. rewrite the stream URL extension to .mp4 (Jellyfin's
-      //      stream endpoint keys the output container off it)
+      //   3. remux pipe: ffmpeg here stream-copies the first
+      //      offer's URL into fragmented MP4 ourselves (HEVC
+      //      re-encoded to H.264) when neither offer's bytes are
+      //      playable MP4/HLS
       const streamContainer = (m) => String((m && (m.TranscodingContainer || m.Container)) || '').toLowerCase();
       // no-playable-source / no-stream-url used to return silently,
       // so a live "Playback error — no-stream-url" left nothing in
@@ -2247,13 +2138,12 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     return {
       mediaSourceId: ms ? ms.Id : null,
       audio: streams.filter((s) => s.Type === 'Audio').map((s) => ({
-        index: s.Index, lang: s.Language || '', codec: s.Codec || '', channels: s.Channels || null,
+        index: s.Index,
         title: s.DisplayTitle || s.Language || ('Audio ' + s.Index), isDefault: !!s.IsDefault,
       })),
       subtitles: streams.filter((s) => s.Type === 'Subtitle').map((s) => ({
-        index: s.Index, lang: s.Language || '', codec: s.Codec || '',
+        index: s.Index, lang: s.Language || '',
         title: s.DisplayTitle || s.Language || ('Subtitle ' + s.Index),
-        isDefault: !!s.IsDefault, isForced: !!s.IsForced, external: !!s.IsExternal,
       })),
     };
   }
@@ -2409,10 +2299,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     } catch (e) { jfErr(res)(e); }
   });
 
-  // External subtitle delivery for the player's CC overlay: Jellyfin
-  // serves any subtitle stream (embedded ones are extracted) as
-  // WebVTT at this route; we normalize it to the same cue JSON the
-  // YouTube captions endpoint returns.
+  // Subtitle delivery for the player's CC overlay, normalized to
+  // the same cue JSON the YouTube captions endpoint returns.
+  // External tracks come from Jellyfin's subtitle route as WebVTT;
+  // embedded tracks on a remote (debrid) source are never extracted
+  // by the server (its subtitle endpoint 404s by design), so those
+  // are self-extracted here with ffmpeg — see the subtitle endpoint
+  // below.
   function parseVttCues(text) {
     const cues = [];
     const blocks = String(text).replace(/\r\n/g, '\n').split(/\n\n+/);

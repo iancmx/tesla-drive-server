@@ -374,6 +374,12 @@ app.get('/api/comments', async (req, res) => {
     if (commentsCache.size > 50) commentsCache.delete(commentsCache.keys().next().value);
     res.json({ ok: true, id, sort, comments });
   } catch (e) {
+    // Disabled comments are a fact about the video, not a fetch
+    // failure: report them distinctly so the client doesn't offer
+    // a Retry that can never succeed.
+    if (/comments are turned off|comments.*disabled|disabled.*comments/i.test(String(e.stderr || ''))) {
+      return res.json({ ok: true, id, sort, comments: [], disabled: true });
+    }
     console.error('[comments] v=' + id + ' failed: ' + (e.type || 'error') + (e.stderr ? ' — ' + String(e.stderr).slice(0, 160) : ''));
     res.status(502).json({ ok: false, error: e.type || 'comments-failed',
       detail: e.type === 'busy' ? 'Server is busy — try again in a moment.' : '' });
@@ -544,7 +550,13 @@ app.get('/api/channel', async (req, res) => {
     const results = (data.entries || []).map(mapFlatEntry).filter(Boolean);
     if (results.length) {
       return res.json({ ok: true, source: 'yt-dlp',
-        channel: { id, name: String(data.title || results[0].channel || '') }, results });
+        channel: {
+          id,
+          name: String(data.channel || data.uploader || data.title || results[0].channel || ''),
+          subscriberCount: (typeof data.channel_follower_count === 'number') ? data.channel_follower_count
+            : (typeof data.subscriber_count === 'number') ? data.subscriber_count : null,
+          description: String(data.description || '').slice(0, 600),
+        }, results });
     }
     attempts.push('yt-dlp: empty');
   } catch (e) { attempts.push('yt-dlp: ' + (e.type || 'failed')); }
@@ -558,7 +570,13 @@ app.get('/api/channel', async (req, res) => {
         .map(mapPipedItem).filter(Boolean);
       if (results.length) {
         return res.json({ ok: true, source: 'piped',
-          channel: { id, name: String(d.name || results[0].channel || '') }, results });
+          channel: {
+            id,
+            name: String(d.name || results[0].channel || ''),
+            subscriberCount: (typeof d.subscriberCount === 'number' && d.subscriberCount >= 0)
+              ? d.subscriberCount : null,
+            description: String(d.description || '').slice(0, 600),
+          }, results });
       }
       attempts.push(api + ': empty');
     } catch (e) { attempts.push(api + ': ' + e.message); }

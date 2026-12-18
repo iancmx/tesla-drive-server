@@ -1823,14 +1823,20 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       const types = kind === 'series' ? 'Series' : kind === 'movies' ? 'Movie' : 'Movie,Episode,Video';
       const sort = String(req.query.sort || 'added');
       const sortBy = sort === 'name' ? ['SortName', 'Ascending'] : sort === 'year' ? ['ProductionYear', 'Descending'] : ['DateCreated', 'Descending'];
+      const start = Math.max(0, Math.min(100000, parseInt(req.query.start, 10) || 0));
       const q = new URLSearchParams({
         ParentId: library, Recursive: 'true',
         IncludeItemTypes: types,
         Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber,ChildCount,RecursiveChildCount',
-        SortBy: sortBy[0], SortOrder: sortBy[1], Limit: '100', StartIndex: '0',
+        SortBy: sortBy[0], SortOrder: sortBy[1], Limit: '100', StartIndex: String(start),
       });
       const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
-      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+      res.json({
+        ok: true,
+        items: (r.Items || []).map(mapJfItem),
+        total: (typeof r.TotalRecordCount === 'number') ? r.TotalRecordCount : null,
+        start,
+      });
     } catch (e) {
       console.error('[v2] jellyfin items failed: ' + e.message);
       jfFail(res, e);
@@ -2283,16 +2289,22 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     const client = await getJfClient(req).catch(() => null);
     if (!client) return jfNoClient(req, res);
     const term = String(req.query.q || '').trim();
-    if (!term) return res.json({ ok: true, items: [] });
+    if (!term) return res.json({ ok: true, items: [], total: 0, start: 0 });
     try {
+      const start = Math.max(0, Math.min(100000, parseInt(req.query.start, 10) || 0));
       const q = new URLSearchParams({
         SearchTerm: term, Recursive: 'true',
         IncludeItemTypes: 'Movie,Series,Episode',
         Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber',
-        Limit: '48',
+        Limit: '48', StartIndex: String(start),
       });
       const r = await jfGet(client, '/Users/' + client.userId + '/Items?' + q.toString());
-      res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
+      res.json({
+        ok: true,
+        items: (r.Items || []).map(mapJfItem),
+        total: (typeof r.TotalRecordCount === 'number') ? r.TotalRecordCount : null,
+        start,
+      });
     } catch (e) { jfErr(res)(e); }
   });
 

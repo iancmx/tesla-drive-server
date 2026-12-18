@@ -475,7 +475,35 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   var $ = function (id) { return document.getElementById(id); };
   var nc = $('nc');
   var cur = null, curId = null, curChannelId = '', curChannelName = '';
-  var homeScroll = 0, activeChip = 'All';
+  var activeChip = 'All';
+  // ---- navigation model (Batch B) --------------------------------
+  // One stack of view entries is the single source of truth for
+  // where Back goes: every forward navigation (play, channel,
+  // Jellyfin detail) pushes an entry recording its view,
+  // identifiers and scroll position, so Back returns to the
+  // actual origin — channel grid, search results, the previous
+  // detail in a More-Like-This chain — at its scroll offset.
+  // Each entry also gets a browser-history entry whose state is
+  // only {td: entryId} and whose hash names the view
+  // (#/yt/search?q=…, #/yt/channel/<id>, #/jf/detail/<id>, …),
+  // so browser Back/Forward walk the same stack and a refresh
+  // restores the view from the hash. The access token and the
+  // Jellyfin session id never enter the hash or history state.
+  // Tab switches, search submits and the logo reset the stack
+  // to that tab's home/results entry. Full design notes sit
+  // with the nav functions below (navPush/navReset/navShow).
+  var navStack = [], navById = {}, navSeq = 0;
+  var navPendingScroll = null; // {id, y, tries, until} restore in flight
+  // What list the YouTube grid currently shows (descriptor +
+  // its identity key), and what the Jellyfin grid shows. Entry
+  // descriptors are compared against these on Back/Forward: a
+  // match keeps the rendered DOM (scroll restore is instant),
+  // a mismatch re-fetches that list.
+  var ytListDesc = null, ytListKey = '';
+  var jfDesc = { gridMode: 'library', query: '', libId: '', libName: '', libType: '' };
+  var channelLoadedId = ''; // channel whose grid is in the DOM
+  var jfDetailDomId = null; // detail item currently rendered in the DOM
+  var jfHomeLoaded = false; // shelves/libraries have loaded at least once
   var gridSeq = 0; // sequencing for home/channel fetches: newest request wins
   // Playback state: the WebCodecs player owns the real timeline
   // (position, buffering, pause); these vars track only what the UI
@@ -588,6 +616,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       d.appendChild(b);
     }
     grid.appendChild(d);
+    navScrollMaybe();
   }
   // Human sentence for a failed home/search/feed fetch, from the
   // server's error code only. The raw detail (yt-dlp stderr, source
@@ -667,6 +696,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       grid.appendChild(card);
       if (home) gridIds.add(it.id);
     });
+    navScrollMaybe();
   }
   // Append a page to the home grid, skipping ids already shown.
   function appendResults(items, grid) {
@@ -680,6 +710,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       gridIds.add(it.id);
       added++;
     });
+    navScrollMaybe();
     return added;
   }
 
@@ -803,6 +834,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // status line (used when the home endpoint hands off to
   // trending, so the reason stays visible).
   function firstPage(url, label, kind, extra) {
+    // Record which list this is on the current home entry, so
+    // Back from a video returns to THIS list (search results,
+    // a chip feed, trending) and Forward/refresh can rebuild it.
+    navSyncYtDesc({
+      kind: kind || 'home', label: label,
+      query: (extra && extra.query) || '',
+      chip: (extra && extra.chip != null) ? extra.chip : activeChip,
+      chipParams: (extra && extra.chipParams) || '',
+      chipToken: (extra && extra.chipToken) || '',
+      feedKind: (extra && extra.feedKind) || '',
+      region: (extra && extra.region) || '',
+    });
     var seq = ++gridSeq;
     homeKind = kind || '';
     homeCont = null;
@@ -856,12 +899,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     });
   }
   function loadTrending(note) {
-    firstPage('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending', 'trending', note ? { note: note } : null);
+    firstPage('/api/trending?region=' + encodeURIComponent($('region').value), 'Trending', 'trending',
+      { note: note || '', region: $('region').value, chip: 'Trending' });
   }
   function loadHome(chipParams, chipToken) {
     var url = chipToken ? '/api/v2/home?chipToken=' + encodeURIComponent(chipToken)
       : (chipParams ? '/api/v2/home?chip=' + encodeURIComponent(chipParams) : '/api/v2/home');
-    firstPage(url, 'Home', 'home');
+    firstPage(url, 'Home', 'home', { chipParams: chipParams || '', chipToken: chipToken || '' });
   }
   function doSearch(qstr, label) {
     var q = String(qstr || '').trim();
@@ -880,7 +924,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var b = document.createElement('button');
     b.className = 'chip' + (isActive ? ' active' : '');
     b.textContent = label;
-    b.onclick = function () { setActiveChip(label); onTap(); };
+    b.onclick = function () {
+      setActiveChip(label); onTap();
+      var top = navTop();
+      if (top && top.view === 'yt-home') top.scroll = 0;
+      window.scrollTo(0, 0);
+    };
     return b;
   }
   // Chip bar: 'All' first, then YouTube's chips in order, then
@@ -932,15 +981,575 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       b.textContent = pair[0];
       b.onclick = function () {
         setActiveChip(pair[0]);
-        firstPage('/api/feed?kind=' + pair[1], pair[0], 'feed');
+        firstPage('/api/feed?kind=' + pair[1], pair[0], 'feed', { feedKind: pair[1], chip: pair[0] });
+        var top = navTop();
+        if (top && top.view === 'yt-home') top.scroll = 0;
+        window.scrollTo(0, 0);
       };
       wrap.appendChild(b);
     });
   }).catch(function () {});
 
-  // ---- watch view switching ----
+  // ---- navigation core ------------------------------------------
+  // Entry shapes (all carry id, view, tab, scroll, stackIds):
+  //   yt-home    {desc}            desc: which grid list (below)
+  //   yt-channel {channelId,name}
+  //   yt-watch   {item,pos}        pos null = resume saved spot
+  //   jf-home    {desc}            desc: {gridMode,query,libId,…}
+  //   jf-detail  {itemId,card}     card = instant-render snapshot
+  //   jf-watch   {item,pos}
+  // stackIds is the full path to the entry, so a history entry
+  // reached again after a stack reset (logo/tab/search) still
+  // restores its whole origin chain, not just itself.
+  function navTop() { return navStack.length ? navStack[navStack.length - 1] : null; }
+  function navEntry(view, props) {
+    var e = { id: ++navSeq, view: view, scroll: 0, stackIds: [] };
+    e.tab = view.indexOf('jf-') === 0 ? 'jellyfin' : 'youtube';
+    if (props) Object.keys(props).forEach(function (k) { e[k] = props[k]; });
+    return e;
+  }
+  function ytPlainDesc() {
+    return { kind: 'home', label: 'Home', query: '', chip: 'All', chipParams: '', chipToken: '', feedKind: '', region: '' };
+  }
+  function jfPlainDesc(lib) {
+    return {
+      gridMode: 'library', query: '',
+      libId: lib ? lib.id : '', libName: lib ? lib.name : '', libType: lib ? (lib.type || '') : '',
+    };
+  }
+  function ytDescKey(d) {
+    if (!d) return '';
+    return [d.kind, d.query || '', d.chip || '', d.chipParams || '', d.chipToken || '',
+      d.feedKind || '', d.region || '', d.playlistId || '', d.personal || '', d.label || ''].join('|');
+  }
+  function jfDescKey(d) {
+    if (!d) return '';
+    return d.gridMode === 'search' ? 'search|' + (d.query || '') : 'library|' + (d.libId || '');
+  }
+  // Identity for double-tap dedupe: pushing the view already on
+  // top updates it instead of stacking a duplicate Back step.
+  function navKey(e) {
+    if (!e) return '';
+    if (e.view === 'yt-home') return 'yt-home|' + ytDescKey(e.desc);
+    if (e.view === 'jf-home') return 'jf-home|' + jfDescKey(e.desc);
+    if (e.view === 'yt-channel') return 'yt-channel|' + e.channelId;
+    if (e.view === 'jf-detail') return 'jf-detail|' + e.itemId;
+    if (e.view === 'yt-watch' || e.view === 'jf-watch') return e.view + '|' + (e.item && e.item.id);
+    return e.view;
+  }
+  // Hash routes. Only view identifiers go in — never the access
+  // token, never the Jellyfin session id (those stay in headers
+  // / request bodies as before). Server chip tokens stay in
+  // memory only; a chip list refreshes as plain home.
+  function navHash(e) {
+    if (!e) return '#/yt';
+    var d = e.desc || {};
+    switch (e.view) {
+      case 'yt-home':
+        if (d.kind === 'search') return '#/yt/search?q=' + encodeURIComponent(d.query || '');
+        if (d.kind === 'trending') return '#/yt/trending' + (d.region ? '?region=' + encodeURIComponent(d.region) : '');
+        if (d.kind === 'feed') return '#/yt/feed?kind=' + encodeURIComponent(d.feedKind || '');
+        if (d.kind === 'personal') return '#/yt/personal?kind=' + encodeURIComponent(d.personal || '');
+        if (d.kind === 'playlist') return '#/yt/playlist/' + encodeURIComponent(d.playlistId || '') +
+          (d.label ? '?label=' + encodeURIComponent(d.label) : '');
+        return '#/yt';
+      case 'yt-channel':
+        return '#/yt/channel/' + encodeURIComponent(e.channelId) +
+          (e.name ? '?name=' + encodeURIComponent(e.name) : '');
+      case 'yt-watch': return '#/yt/watch/' + encodeURIComponent(e.item.id);
+      case 'jf-home':
+        if (d.gridMode === 'search') return '#/jf/search?q=' + encodeURIComponent(d.query || '');
+        return '#/jf' + (d.libId ? '?lib=' + encodeURIComponent(d.libId) : '');
+      case 'jf-detail': return '#/jf/detail/' + encodeURIComponent(e.itemId);
+      case 'jf-watch': return '#/jf/watch/' + encodeURIComponent(e.item.id);
+    }
+    return '#/yt';
+  }
+  function navHistory(entry, replace) {
+    try {
+      var url = window.location.pathname + navHash(entry);
+      if (replace) history.replaceState({ td: entry.id }, '', url);
+      else history.pushState({ td: entry.id }, '', url);
+    } catch (err) { /* history unavailable: in-app stack still works */ }
+  }
+  // Record where the current view is being left: scroll for
+  // every view, playback position for watch (Forward and
+  // refresh resume from it).
+  function navCapture() {
+    var top = navTop();
+    if (!top) return;
+    // A restore still in flight (Back, then an immediate tap
+    // before async content grew the page) means scrollY has not
+    // reached the saved offset yet — keep the saved value
+    // instead of overwriting it with the clamped position.
+    if (navPendingScroll && navPendingScroll.id === top.id) {
+      top.scroll = navPendingScroll.y;
+      navPendingScroll = null;
+    } else {
+      top.scroll = window.scrollY || 0;
+    }
+    if ((top.view === 'yt-watch' || top.view === 'jf-watch') && cur && top.item && curId === top.item.id) {
+      top.pos = currentPosition();
+      top.item = Object.assign({}, cur);
+    }
+  }
+  // Scroll restoration: one immediate attempt after render,
+  // then best-effort retries while async content (shelves,
+  // similar row, episode list) is still growing the page.
+  // Stops as soon as the offset is reached, after a few
+  // attempts, or when the user scrolls themselves — it never
+  // keeps jump-scrolling a page being read.
+  function navScrollRestore(entry) {
+    var y = entry.scroll || 0;
+    navPendingScroll = { id: entry.id, y: y, tries: 0, until: Date.now() + 4000 };
+    requestAnimationFrame(function () { navScrollMaybe(); });
+    setTimeout(function () { navScrollMaybe(); }, 180);
+    setTimeout(function () { navScrollMaybe(); }, 600);
+  }
+  function navScrollMaybe() {
+    var p = navPendingScroll;
+    if (!p) return;
+    var top = navTop();
+    if (!top || top.id !== p.id || Date.now() > p.until || p.tries >= 8) { navPendingScroll = null; return; }
+    p.tries++;
+    window.scrollTo(0, p.y);
+    if (Math.abs((window.scrollY || 0) - p.y) <= 2) navPendingScroll = null;
+  }
+  ['wheel', 'touchmove'].forEach(function (ev) {
+    window.addEventListener(ev, function () { navPendingScroll = null; }, { passive: true });
+  });
+  try { if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; } catch (err) {}
+
+  // Descriptor sync: list loaders report what they rendered;
+  // the nearest matching home entry in the stack (the top, or
+  // the home beneath a detail/watch) adopts it, and the hash
+  // follows when that entry is on top.
+  function navSyncDesc(view, desc, keyFn, setCurrent) {
+    setCurrent(desc);
+    for (var i = navStack.length - 1; i >= 0; i--) {
+      if (navStack[i].view === view) {
+        navStack[i].desc = desc;
+        if (i === navStack.length - 1) navHistory(navStack[i], true);
+        return;
+      }
+    }
+  }
+  function navSyncYtDesc(desc) {
+    navSyncDesc('yt-home', desc, ytDescKey, function (d) { ytListDesc = d; ytListKey = ytDescKey(d); });
+  }
+  function navSyncJfDesc(desc) {
+    navSyncDesc('jf-home', desc, jfDescKey, function (d) { jfDesc = d; });
+  }
+
+  // Forward navigation. The caller renders the new view itself
+  // (play/openChannel/jfOpenDetail already do); navPush only
+  // captures the origin, stacks the entry and writes history.
+  function navPush(entry) {
+    var prev = navTop();
+    navCapture();
+    if (prev && navKey(prev) === navKey(entry)) {
+      // Double-tap / restart of the same view: refresh the
+      // snapshot in place, no duplicate Back step.
+      ['desc', 'card', 'item', 'name'].forEach(function (k) {
+        if (entry[k] !== undefined) prev[k] = entry[k];
+      });
+      navHistory(prev, true);
+      return prev;
+    }
+    entry.stackIds = (prev ? prev.stackIds : []).concat(entry.id);
+    navById[entry.id] = entry;
+    navStack = entry.stackIds.map(function (id) { return navById[id]; });
+    navHistory(entry, false);
+    return entry;
+  }
+  // Stack reset (logo, tab switch, search submit): the new
+  // entry becomes the root. It still gets its own history
+  // entry, so browser Back returns to the pre-reset view with
+  // its origin chain intact (via stackIds), while in-app Back
+  // from anything opened next lands here.
+  function navReset(entry, opts) {
+    opts = opts || {};
+    var prev = navTop();
+    navCapture();
+    entry.stackIds = [entry.id];
+    navById[entry.id] = entry;
+    navStack = [entry];
+    navHistory(entry, !!opts.replace);
+    navShow(entry, { prev: prev, restore: false, reset: opts.reset, forceRender: opts.forceRender });
+    return entry;
+  }
+  // In-app Back (watch/detail/channel buttons, error overlay):
+  // delegate to browser history when the current history entry
+  // is ours, so in-app and browser Back are the same path.
+  // After a refresh-restore the synthetic parent is a real
+  // history entry too (boot replaces + pushes), so this holds;
+  // the direct transition is the fallback if history state was
+  // lost (e.g. state stripped by the browser).
+  function navBack() {
+    var top = navTop();
+    if (!top || navStack.length < 2) { goLogoHome(); return; }
+    var state = null;
+    try { state = history.state; } catch (err) {}
+    if (state && state.td === top.id) { history.back(); return; }
+    var parent = navStack[navStack.length - 2];
+    navCapture();
+    navStack = parent.stackIds.map(function (id) { return navById[id]; });
+    navHistory(parent, true);
+    navShow(parent, { prev: top, restore: true });
+  }
+  function navSetTab(tab) {
+    curTab = tab;
+    try { localStorage.setItem('teslaTab', tab); } catch (err) {}
+    updateSearchUI();
+    $('tabBtnYt').classList.toggle('active', tab === 'youtube');
+    $('tabBtnJf').classList.toggle('active', tab === 'jellyfin');
+  }
+  function navVisibility(entry) {
+    var jfSignedOut = (entry.view === 'jf-detail' || entry.view === 'jf-watch') && !jfSess;
+    $('homeView').style.display = entry.view === 'yt-home' ? 'block' : 'none';
+    $('jfView').style.display = (entry.view === 'jf-home' || jfSignedOut) ? 'block' : 'none';
+    $('jfDetail').style.display = (entry.view === 'jf-detail' && !jfSignedOut) ? 'block' : 'none';
+    $('watchView').style.display = (entry.view === 'yt-watch' || (entry.view === 'jf-watch' && !jfSignedOut)) ? 'block' : 'none';
+    $('channelView').style.display = entry.view === 'yt-channel' ? 'block' : 'none';
+    $('tabBar').style.display = (entry.view === 'yt-watch' || entry.view === 'jf-watch' || entry.view === 'yt-channel') ? 'none' : '';
+  }
+  function jfSyncAccountUI() {
+    $('jfConnect').hidden = !!jfSess;
+    $('jfAccount').hidden = !jfSess;
+    $('jfHome').hidden = !jfSess;
+  }
+  function pauseWatchForChannel() {
+    // No mini-player: leaving the watch view for a channel must
+    // not leave audio playing with no pause control. Pause here;
+    // Back returns to the paused watch view with Resume ready.
+    if (wcActive && wcPlayer) {
+      if (!wcPlayer.paused) wcPlayer.pause();
+      if (!wcEnded && !wcFatal) $('npState').textContent = 'Paused';
+      ytProgressRecord(true);
+    } else if (cur) {
+      pauseOnLoad = true;
+    }
+  }
+  function navRenderYtList(desc) {
+    if (!desc || desc.kind === 'home') {
+      setActiveChip(desc && desc.chip ? desc.chip : 'All');
+      loadHome(desc ? desc.chipParams : '', desc ? desc.chipToken : '');
+    } else if (desc.kind === 'search') {
+      setActiveChip(desc.chip || '');
+      doSearch(desc.query, desc.label || 'Search');
+    } else if (desc.kind === 'trending') {
+      if (desc.region) $('region').value = desc.region;
+      setActiveChip('Trending');
+      loadTrending();
+    } else if (desc.kind === 'feed') {
+      setActiveChip(desc.chip || desc.label || '');
+      firstPage('/api/feed?kind=' + encodeURIComponent(desc.feedKind), desc.label, 'feed',
+        { feedKind: desc.feedKind, chip: desc.chip });
+    } else if (desc.kind === 'personal') {
+      if (desc.personal === 'subscriptions') ytShowSubscriptions();
+      else if (desc.personal === 'liked') ytShowLiked();
+      else ytShowPlaylists();
+    } else if (desc.kind === 'playlist') {
+      ytPlaylistVideos(desc.playlistId, desc.label || 'Playlist', 'apply');
+    }
+  }
+  // Render an entry reached via Back/Forward/boot/reset.
+  // opts: {prev, restore (scroll), reset (mode), forceRender}
+  function navShow(entry, opts) {
+    opts = opts || {};
+    var prev = opts.prev || null;
+    navSetTab(entry.tab);
+    // Leaving watch: stop playback, except watch -> channel,
+    // which keeps the paused player for the return trip.
+    if (prev && (prev.view === 'yt-watch' || prev.view === 'jf-watch') &&
+        entry.view !== 'yt-watch' && entry.view !== 'jf-watch') {
+      if (entry.view === 'yt-channel' && prev.view === 'yt-watch') pauseWatchForChannel();
+      else if (cur || $('watchView').style.display === 'block') stopPlayback();
+    }
+    // jfDetailId tracks the detail page in the stack (the one
+    // shown, or the one beneath Jellyfin playback) for the
+    // detail fetch/refresh guards; anywhere else it clears, so
+    // a later Play -> Back can't resurrect a stale detail.
+    if (entry.view === 'jf-detail') jfDetailId = entry.itemId;
+    else if (entry.view === 'jf-watch') {
+      var parent = navStack.length > 1 ? navStack[navStack.length - 2] : null;
+      jfDetailId = (parent && parent.view === 'jf-detail') ? parent.itemId : entry.item.id;
+    } else jfDetailId = null;
+
+    if (entry.view === 'yt-home') {
+      navVisibility(entry);
+      if (entry.desc && entry.desc.kind === 'search' &&
+          (opts.restore || !opts.reset || opts.reset === 'boot')) $('q').value = entry.desc.query || '';
+      if (opts.forceRender || ytListKey !== ytDescKey(entry.desc)) navRenderYtList(entry.desc);
+    } else if (entry.view === 'jf-home') {
+      navVisibility(entry);
+      jfSyncAccountUI();
+      if (entry.desc && entry.desc.gridMode === 'search' &&
+          (opts.restore || !opts.reset || opts.reset === 'boot')) $('q').value = entry.desc.query || '';
+      if (jfSess) {
+        if (opts.reset === 'jfTab') {
+          jfLoadHome(); // tab switch: shelves + first library, as before
+        } else if (opts.reset === 'jfLogo') {
+          jfLoadShelves();
+          if (jfLib) jfLoadLibrary(jfLib); else jfLoadHome();
+        } else if (opts.reset === 'search') {
+          if (!jfHomeLoaded) jfLoadHome({ skipGrid: true });
+          jfDoSearch(entry.desc.query);
+        } else if (!jfHomeLoaded) {
+          jfLoadHome({ libId: entry.desc.libId, skipGrid: entry.desc.gridMode === 'search' });
+          if (entry.desc.gridMode === 'search') jfDoSearch(entry.desc.query);
+        } else if (jfDescKey(jfDesc) !== jfDescKey(entry.desc)) {
+          jfLoadShelves();
+          if (entry.desc.gridMode === 'search') jfDoSearch(entry.desc.query);
+          else if (entry.desc.libId) jfLoadLibrary({ id: entry.desc.libId, name: entry.desc.libName, type: entry.desc.libType });
+          else jfLoadHome();
+        } else if (opts.reset !== 'showOnly') {
+          // Return from detail/playback: shelves and grid
+          // re-fetch so progress reflects what was just watched.
+          jfRefreshHome();
+        }
+      }
+    } else if (entry.view === 'yt-channel') {
+      navVisibility(entry);
+      $('channelName').textContent = entry.name || 'Channel';
+      var av = $('channelAvatar');
+      av.style.background = avatarColor(entry.name);
+      av.textContent = (String(entry.name || '?').trim().charAt(0) || '?').toUpperCase();
+      // Keep the rendered grid when returning from a video;
+      // only fetch when a different channel (or none) is in DOM.
+      if (channelLoadedId !== entry.channelId) loadChannel(entry.channelId);
+    } else if (entry.view === 'jf-detail') {
+      navVisibility(entry);
+      jfSyncAccountUI();
+      if (!jfSess) {
+        // Signed out: the connect form stands in; signing in
+        // re-shows this entry (see the connect handler).
+      } else if (jfDetailDomId === entry.itemId) {
+        // Page still rendered (return from playback, or from
+        // home): refresh in place so Resume/progress are
+        // current, keeping seasons/similar DOM and scroll.
+        jfRefreshDetail(entry.itemId);
+      } else {
+        jfOpenDetail(entry.itemId, entry.card, 'apply', !!(opts.restore && entry.scroll > 0));
+      }
+    } else if (entry.view === 'yt-watch' || entry.view === 'jf-watch') {
+      jfSyncAccountUI();
+      if (entry.view === 'jf-watch' && !jfSess) {
+        navVisibility(entry); // connect form; sign-in re-shows
+      } else if (prev && prev.view === 'yt-channel' && cur && curId === entry.item.id) {
+        // Channel opened from this watch view: the player was
+        // paused, not torn down — just show it again.
+        pauseOnLoad = false;
+        navVisibility(entry);
+        updateSeekUI(); // paused (or Replay) label, refreshed now
+      } else if (entry.view === 'yt-watch') {
+        // Refresh/Forward restart playback at the saved spot
+        // (entry.pos, else the local YouTube progress).
+        if (entry.pos != null && entry.pos > 0) startPlayback(entry.item, entry.pos, 'apply');
+        else play(entry.item, 'apply');
+      } else if (entry.item && entry.item.title && !entry.bootFetch) {
+        if (entry.pos != null && entry.pos > 0) startPlayback(entry.item, entry.pos, 'apply');
+        else jfPlayItem(entry.item, null, 'apply');
+      } else {
+        // Refresh straight into a Jellyfin watch hash: fetch
+        // the item first so playback resumes at the server's
+        // position and the detail beneath renders instantly.
+        navVisibility(entry);
+        $('npTitle').textContent = 'Loading…';
+        $('npState').textContent = 'Loading…';
+        var watchId = entry.item.id;
+        fetch(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(watchId)))
+          .then(function (r) { return r.json(); }).then(function (d) {
+            var top = navTop();
+            if (!top || top.id !== entry.id) return; // navigated away
+            if (!d || !d.ok || !d.item) { navBack(); return; } // land on the detail instead
+            entry.bootFetch = false;
+            entry.item = {
+              provider: 'jellyfin', id: d.item.id, title: d.item.title,
+              duration: d.item.duration || undefined,
+              resumeSec: d.item.resumeSec, type: d.item.type,
+            };
+            var parent = navStack.length > 1 ? navStack[navStack.length - 2] : null;
+            if (parent && parent.view === 'jf-detail' && parent.itemId === watchId) parent.card = d.item;
+            jfPlayItem(entry.item, null, 'apply');
+          }).catch(function () {
+            var top = navTop();
+            if (top && top.id === entry.id) navBack();
+          });
+      }
+    }
+    if (opts.restore) navScrollRestore(entry);
+    else { navPendingScroll = null; window.scrollTo(0, 0); }
+  }
+  // Logo: the active tab's home from ANY view — stops playback,
+  // clears the stack and any detail/channel/search state.
+  function goLogoHome() {
+    $('q').value = '';
+    var top = navTop();
+    if (curTab === 'jellyfin') {
+      if (top && top.view === 'jf-home' && navStack.length === 1 &&
+          top.desc && top.desc.gridMode === 'library') { window.scrollTo(0, 0); return; }
+      navReset(navEntry('jf-home', { desc: jfPlainDesc(jfLib) }), { reset: 'jfLogo' });
+    } else {
+      if (top && top.view === 'yt-home' && navStack.length === 1 &&
+          top.desc && top.desc.kind === 'home' && !top.desc.chipParams && !top.desc.chipToken) {
+        window.scrollTo(0, 0); return;
+      }
+      setActiveChip('All');
+      navReset(navEntry('yt-home', { desc: ytPlainDesc() }), { reset: 'logo' });
+    }
+  }
+  // Parse a hash route into a stack with synthetic parents, so
+  // Back from a refreshed/deep-linked view lands on its tab
+  // home (or the detail beneath a Jellyfin watch). Returns
+  // null for empty/invalid hashes. Identifiers are validated
+  // and length-capped; anything else is treated as no route.
+  function navParseHash() {
+    var h = window.location.hash || '';
+    if (h.indexOf('#/') !== 0) return null;
+    var qAt = h.indexOf('?');
+    var path = (qAt >= 0 ? h.slice(2, qAt) : h.slice(2)).split('/');
+    var params = new URLSearchParams(qAt >= 0 ? h.slice(qAt + 1) : '');
+    var ytHome = function () { return navEntry('yt-home', { desc: ytPlainDesc() }); };
+    var jfHome = function () { return navEntry('jf-home', { desc: jfPlainDesc(null) }); };
+    var id = path[2] ? decodeURIComponent(path[2]) : '';
+    var q = (params.get('q') || '').slice(0, 200);
+    if (path[0] === 'yt' && path.length === 1) return [ytHome()];
+    if (path[0] === 'jf' && path.length === 1) {
+      var lib = (params.get('lib') || '').slice(0, 64);
+      var home = jfHome();
+      if (/^[A-Za-z0-9-]+$/.test(lib)) home.desc.libId = lib;
+      return [home];
+    }
+    if (path[0] === 'yt' && path[1] === 'search' && q) {
+      var desc = ytPlainDesc();
+      desc.kind = 'search'; desc.label = 'Search'; desc.query = q; desc.chip = '';
+      return [ytHome(), navEntry('yt-home', { desc: desc })];
+    }
+    if (path[0] === 'yt' && path[1] === 'trending') {
+      var td = ytPlainDesc();
+      td.kind = 'trending'; td.label = 'Trending'; td.chip = 'Trending';
+      td.region = (params.get('region') || '').slice(0, 8);
+      return [ytHome(), navEntry('yt-home', { desc: td })];
+    }
+    if (path[0] === 'yt' && path[1] === 'feed' &&
+        ['subscriptions', 'watchlater', 'liked', 'history'].indexOf(params.get('kind')) >= 0) {
+      var fd = ytPlainDesc();
+      fd.kind = 'feed'; fd.feedKind = params.get('kind');
+      fd.label = fd.chip = { subscriptions: 'Subscriptions', watchlater: 'Watch Later', liked: 'Liked', history: 'History' }[fd.feedKind];
+      return [ytHome(), navEntry('yt-home', { desc: fd })];
+    }
+    if (path[0] === 'yt' && path[1] === 'personal' &&
+        ['subscriptions', 'liked', 'playlists'].indexOf(params.get('kind')) >= 0) {
+      var pd = ytPlainDesc();
+      pd.kind = 'personal'; pd.personal = params.get('kind');
+      pd.label = { subscriptions: 'Subscriptions', liked: 'Liked videos', playlists: 'Your playlists' }[pd.personal];
+      return [ytHome(), navEntry('yt-home', { desc: pd })];
+    }
+    if (path[0] === 'yt' && path[1] === 'playlist' && /^[A-Za-z0-9_-]{2,64}$/.test(id)) {
+      var pld = ytPlainDesc();
+      pld.kind = 'playlist'; pld.playlistId = id;
+      pld.label = (params.get('label') || 'Playlist').slice(0, 100);
+      return [ytHome(), navEntry('yt-home', { desc: pld })];
+    }
+    if (path[0] === 'yt' && path[1] === 'channel' && /^[A-Za-z0-9_-]{2,64}$/.test(id)) {
+      return [ytHome(), navEntry('yt-channel', {
+        channelId: id, name: (params.get('name') || '').slice(0, 100),
+      })];
+    }
+    if (path[0] === 'yt' && path[1] === 'watch' && /^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return [ytHome(), navEntry('yt-watch', {
+        item: { id: id, title: id, channel: '', channelId: '' }, pos: null,
+      })];
+    }
+    if (path[0] === 'jf' && path[1] === 'search' && q) {
+      return [jfHome(), navEntry('jf-home', {
+        desc: { gridMode: 'search', query: q, libId: '', libName: '', libType: '' },
+      })];
+    }
+    if (path[0] === 'jf' && path[1] === 'detail' && /^[A-Za-z0-9-]{2,64}$/.test(id)) {
+      return [jfHome(), navEntry('jf-detail', { itemId: id, card: null })];
+    }
+    if (path[0] === 'jf' && path[1] === 'watch' && /^[A-Za-z0-9-]{2,64}$/.test(id)) {
+      return [jfHome(), navEntry('jf-detail', { itemId: id, card: null }),
+        navEntry('jf-watch', {
+          item: { provider: 'jellyfin', id: id, title: 'Loading…' }, pos: null, bootFetch: true,
+        })];
+    }
+    return null;
+  }
+  // Write a whole adopted stack into history: replace the
+  // current entry with the root, push each level above it, so
+  // browser Back walks every synthetic parent (home -> detail
+  // -> watch), not just root -> top.
+  function navAdoptHistory(entries) {
+    navHistory(entries[0], true);
+    for (var i = 1; i < entries.length; i++) navHistory(entries[i], false);
+  }
+  function navAdoptStack(entries) {
+    entries.forEach(function (e, i) {
+      e.stackIds = entries.slice(0, i + 1).map(function (x) { return x.id; });
+      navById[e.id] = e;
+    });
+    navStack = entries.slice();
+  }
+  // Browser Back/Forward. Known entry ids restore their exact
+  // stack (scroll, descriptors, detail cards); unknown state
+  // (manual hash edit, or a history entry from before a
+  // refresh) rebuilds from the hash route. hashchange also
+  // fires on traversal — it is ignored when the hash already
+  // matches the current entry, so the two never double-apply.
+  function navExternalRoute() {
+    var top = navTop();
+    if (top && (window.location.hash || '') === navHash(top)) return;
+    var entries = navParseHash();
+    if (!entries) {
+      entries = [curTab === 'jellyfin'
+        ? navEntry('jf-home', { desc: jfPlainDesc(jfLib) })
+        : navEntry('yt-home', { desc: ytPlainDesc() })];
+    }
+    navCapture();
+    var prev = top;
+    navAdoptStack(entries);
+    navAdoptHistory(entries);
+    navShow(navTop(), { prev: prev, restore: false });
+  }
+  window.addEventListener('popstate', function (ev) {
+    var id = ev.state && ev.state.td;
+    var entry = id ? navById[id] : null;
+    if (!entry) { navExternalRoute(); return; }
+    var top = navTop();
+    if (top && top.id === entry.id) return;
+    navCapture();
+    navStack = entry.stackIds.map(function (x) { return navById[x]; }).filter(Boolean);
+    navShow(entry, { prev: top, restore: true });
+  });
+  window.addEventListener('hashchange', function () { navExternalRoute(); });
+  // Boot: restore the hash route if there is one (with its
+  // synthetic parents as real history entries, so the first
+  // browser Back lands in-app), else the saved tab's home.
+  function navBoot() {
+    var entries = navParseHash();
+    if (!entries) {
+      entries = [curTab === 'jellyfin'
+        ? navEntry('jf-home', { desc: jfPlainDesc(null) })
+        : navEntry('yt-home', { desc: ytPlainDesc() })];
+    }
+    navAdoptStack(entries);
+    navAdoptHistory(entries);
+    navShow(navTop(), { prev: null, restore: false, reset: 'boot' });
+    // Jellyfin landing still preloads the YouTube grid behind
+    // it (as before), so the first tab switch is instant. The
+    // preload only syncs the list descriptor; the stack and
+    // hash stay on the Jellyfin entry.
+    if (navTop().tab === 'jellyfin') loadHome('');
+    // Jellyfin detail/watch landing preloads shelves/libraries
+    // behind the detail, so Back to home is populated.
+    if (jfSess && (navTop().view === 'jf-detail' || navTop().view === 'jf-watch')) jfLoadHome();
+  }
+
+  // ---- watch / channel views ------------------------------------
   function showWatch() {
-    if ($('homeView').style.display !== 'none') homeScroll = window.scrollY || 0;
     $('homeView').style.display = 'none';
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'none';
@@ -949,53 +1558,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('watchView').style.display = 'block';
     window.scrollTo(0, 0);
   }
-  function showHome() {
-    stopPlayback();
-    $('watchView').style.display = 'none';
-    $('channelView').style.display = 'none';
-    $('tabBar').style.display = '';
-    // Back lands on whichever tab is active — and on the Jellyfin
-    // detail page when one is open, so Play -> Back returns to the
-    // title you were reading about.
-    if (curTab === 'jellyfin') {
-      $('homeView').style.display = 'none';
-      if (jfDetailId) {
-        $('jfView').style.display = 'none';
-        $('jfDetail').style.display = 'block';
-        // The detail page still shows the pre-playback capture;
-        // re-fetch so Resume/episode progress are current.
-        jfRefreshDetail(jfDetailId);
-      } else {
-        $('jfDetail').style.display = 'none';
-        $('jfView').style.display = 'block';
-        if (jfSess) jfRefreshHome();
-      }
-    } else {
-      $('jfView').style.display = 'none';
-      $('jfDetail').style.display = 'none';
-      $('homeView').style.display = 'block';
-    }
-    var y = homeScroll;
-    requestAnimationFrame(function () { window.scrollTo(0, y); });
-  }
-
-  // ---- channel view ----
-  var channelReturn = 'home';
   function openChannel(channelId, channelName, fromWatch) {
     if (!channelId) return;
-    channelReturn = fromWatch ? 'watch' : 'home';
-    if (fromWatch) {
-      // No mini-player: leaving the watch view for a channel must
-      // not leave audio playing with no pause control. Pause here;
-      // Back returns to the paused watch view with Resume ready.
-      if (wcActive && wcPlayer) {
-        if (!wcPlayer.paused) wcPlayer.pause();
-        if (!wcEnded && !wcFatal) $('npState').textContent = 'Paused';
-        ytProgressRecord(true);
-      } else {
-        pauseOnLoad = true;
-      }
-    }
+    navPush(navEntry('yt-channel', { channelId: channelId, name: channelName || '' }));
+    if (fromWatch) pauseWatchForChannel();
     $('homeView').style.display = 'none';
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'none';
@@ -1010,6 +1576,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     loadChannel(channelId);
   }
   function loadChannel(channelId) {
+    channelLoadedId = channelId;
     var seq = ++gridSeq;
     // Same supersession as firstPage: a load-more in flight is
     // dropped by the seq bump, so its loading state resets here
@@ -1027,7 +1594,14 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         });
         return;
       }
-      if (d.channel && d.channel.name) $('channelName').textContent = d.channel.name;
+      if (d.channel && d.channel.name) {
+        $('channelName').textContent = d.channel.name;
+        var top = navTop();
+        if (top && top.view === 'yt-channel' && top.channelId === channelId && !top.name) {
+          top.name = d.channel.name;
+          navHistory(top, true);
+        }
+      }
       renderResults(d.results, 'Channel', grid, 'No videos on this channel yet.');
     }).catch(function (e) {
       if (seq !== gridSeq) return;
@@ -1036,16 +1610,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       });
     });
   }
-  $('btnChannelBack').onclick = function () {
-    $('channelView').style.display = 'none';
-    if (channelReturn === 'watch' && cur) {
-      pauseOnLoad = false;
-      $('watchView').style.display = 'block';
-      updateSeekUI(); // paused (or Replay) label, refreshed now
-    } else {
-      showHome();
-    }
-  };
+  $('btnChannelBack').onclick = function () { navBack(); };
 
   // ---- virtual timeline / restart seeking ----
   function currentPosition() {
@@ -1107,7 +1672,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // Remuxed Jellyfin stream: no byte ranges to jump within, so
       // restart playback at the target (the server re-pipes from
       // there). Same restart the audio picker uses.
-      startPlayback(cur, t);
+      startPlayback(cur, t, 'replace');
       return;
     }
     if (wcActive && wcPlayer) {
@@ -1181,7 +1746,22 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   checkServerBoot();
   setInterval(checkServerBoot, 60000);
 
-  function startPlayback(it, startSec) {
+  // navMode: undefined = forward navigation (push a watch
+  // entry over the origin view, capturing its scroll);
+  // 'replace' = restart of the same watch entry (seek, quality,
+  // audio switch, Retry, Replay); 'apply' = Back/Forward/boot
+  // is rendering an existing watch entry.
+  function startPlayback(it, startSec, navMode) {
+    var watchView = it.provider === 'jellyfin' ? 'jf-watch' : 'yt-watch';
+    if (navMode !== 'replace' && navMode !== 'apply') {
+      navPush(navEntry(watchView, { item: Object.assign({}, it), pos: startSec }));
+    } else {
+      var top = navTop();
+      if (top && top.view === watchView && top.item && top.item.id === it.id) {
+        top.item = Object.assign({}, it);
+        top.pos = startSec;
+      }
+    }
     checkServerBoot();
     var token = ++playSeq;
     teardownStreams();
@@ -1511,11 +2091,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   $('btnPlayRetry').onclick = function () {
     if (!wcRetry) return;
     var r = wcRetry;
-    startPlayback(r.item, isLiveStream ? 0 : r.pos);
+    startPlayback(r.item, isLiveStream ? 0 : r.pos, 'replace');
   };
-  // Back from the error overlay is the watch Back: Jellyfin
-  // detail when one is open, else the tab home (showHome).
-  $('btnPlayBack').onclick = function () { showHome(); };
+  // Back from the error overlay is the watch Back: the origin
+  // view on the nav stack (detail, channel, results, home).
+  $('btnPlayBack').onclick = function () { navBack(); };
 
   function startWCPlayback(it, token) {
     wcActive = true; wcFirstFrame = false;
@@ -1756,7 +2336,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var tr = wcInfo.captions.filter(function (t) { return ccTrackKey(t) === ccSel.value; })[0];
         if (tr && tr.jfIndex != null) nit.jfSubIndex = tr.jfIndex;
       }
-      startPlayback(nit, pos);
+      startPlayback(nit, pos, 'replace');
     };
   }
 
@@ -1999,18 +2579,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (tr) loadCues(tr);
   };
 
-  function play(it) {
+  function play(it, navMode) {
     // YouTube only: resume where the browser last left off (Jellyfin
     // already resumes via its own resumeSec). Near the start or the
     // end, just start from 0.
     if (!it.provider || it.provider === 'youtube') {
       var saved = ytProgress[it.id];
       if (saved && saved.pos > 15 && saved.dur && saved.pos < saved.dur - 30) {
-        startPlayback(it, saved.pos);
+        startPlayback(it, saved.pos, navMode);
         return;
       }
     }
-    startPlayback(it, 0);
+    startPlayback(it, 0, navMode);
   }
 
   function stopPlayback() {
@@ -2037,7 +2617,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       // end, and drop any stale resumeSec on the item itself.
       ytProgressClear();
       if (cur.resumeSec != null) cur.resumeSec = 0;
-      startPlayback(cur, 0);
+      startPlayback(cur, 0, 'replace');
       return;
     }
     if (wcActive && wcPlayer) {
@@ -2051,8 +2631,8 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   $('npPause').onclick = togglePause;
-  $('btnBack').onclick = showHome;
-  $('logoHome').onclick = function () { if ($('watchView').style.display === 'block') showHome(); };
+  $('btnBack').onclick = function () { navBack(); };
+  $('logoHome').onclick = function () { goLogoHome(); };
   // Volume persists across sessions; the slider restores on boot
   // and startWCPlayback hands the value to each new player (which
   // now stores it until its gain node exists).
@@ -2079,7 +2659,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
   // One quality control (in the watch view); changing it restarts
   // the stream at the current position at the new quality.
-  $('qualityWatch').onchange = function () { if (cur && cur.provider !== 'jellyfin') startPlayback(cur, isLiveStream ? 0 : currentPosition()); };
+  $('qualityWatch').onchange = function () { if (cur && cur.provider !== 'jellyfin') startPlayback(cur, isLiveStream ? 0 : currentPosition(), 'replace'); };
   $('liveChatToggle').onclick = function () {
     liveChatVisible = !liveChatVisible;
     $('liveChatList').hidden = !liveChatVisible;
@@ -2098,51 +2678,74 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     q.placeholder = curTab === 'jellyfin' ? 'Search your library…' : 'Search YouTube';
     document.body.setAttribute('data-tab', curTab);
   }
-  // Land on the active tab's main view, leaving detail/channel/
-  // watch views behind. Search and tab switches both go through
-  // here: results render into homeView/jfView, so submitting a
-  // search from a detail or channel page used to render invisibly
-  // behind it, and a tab switch from a detail page stacked views.
-  // Clearing jfDetailId means Back from a later playback returns
-  // to the shelves, not the detail page search navigated away
-  // from (Play -> Back from a detail page still returns there;
-  // only search/tab navigation clears it). Leaving the watch view
-  // stops playback — no invisible audio behind the results.
-  function showTabHome(forceScroll) {
-    var leaving = $('watchView').style.display === 'block' ||
-      $('channelView').style.display === 'block' ||
-      $('jfDetail').style.display === 'block';
-    if ($('watchView').style.display === 'block') stopPlayback();
-    jfDetailId = null;
-    homeScroll = 0;
-    $('watchView').style.display = 'none';
-    $('channelView').style.display = 'none';
-    $('jfDetail').style.display = 'none';
-    $('tabBar').style.display = '';
-    $('homeView').style.display = curTab === 'youtube' ? 'block' : 'none';
-    $('jfView').style.display = curTab === 'jellyfin' ? 'block' : 'none';
-    if (forceScroll || leaving) window.scrollTo(0, 0);
-  }
+  // Search submits and tab switches reset the nav stack to
+  // that tab's home/results entry, leaving detail/channel/
+  // watch views behind (results render into homeView/jfView,
+  // so submitting from a detail or channel page used to render
+  // invisibly behind it). Clearing the stack — jfDetailId with
+  // it, via navShow — means Back from a later playback returns
+  // to the results/shelves, not the page search navigated away
+  // from; Play -> Back from a detail page still returns there.
+  // Leaving the watch view stops playback (navShow), so no
+  // invisible audio plays behind the results.
   function doUnifiedSearch() {
     var q = $('q').value.trim();
-    showTabHome(true);
-    if (curTab === 'jellyfin') { jfDoSearch(q); return; }
+    var top = navTop();
+    if (curTab === 'jellyfin') {
+      if (!q) {
+        // Empty search just lands on the Jellyfin home view,
+        // grid as-is (the old showTabHome behavior).
+        navReset(navEntry('jf-home', { desc: jfDesc }), { reset: 'showOnly' });
+        return;
+      }
+      var jfEntry = navEntry('jf-home', {
+        desc: { gridMode: 'search', query: q, libId: '', libName: '', libType: '' },
+      });
+      if (top && navKey(top) === navKey(jfEntry) && navStack.length === 1) {
+        jfDoSearch(q); window.scrollTo(0, 0); top.scroll = 0; return;
+      }
+      navReset(jfEntry, { reset: 'search' });
+      return;
+    }
     setActiveChip('');
-    doSearch(q, 'Search');
+    if (!q) {
+      // Empty search reloads plain home, as doSearch('') did.
+      navReset(navEntry('yt-home', { desc: ytPlainDesc() }), { reset: 'search', forceRender: true });
+      return;
+    }
+    var desc = ytPlainDesc();
+    desc.kind = 'search'; desc.label = 'Search'; desc.query = q; desc.chip = '';
+    var ytEntry = navEntry('yt-home', { desc: desc });
+    if (top && navKey(top) === navKey(ytEntry) && navStack.length === 1) {
+      doSearch(q, 'Search'); window.scrollTo(0, 0); top.scroll = 0; return;
+    }
+    navReset(ytEntry, { reset: 'search' });
   }
   function showTab(name) {
-    curTab = name;
-    try { localStorage.setItem('teslaTab', name); } catch (e) {}
+    var top = navTop();
     $('q').value = '';
-    updateSearchUI();
-    $('tabBtnYt').classList.toggle('active', name === 'youtube');
-    $('tabBtnJf').classList.toggle('active', name === 'jellyfin');
-    showTabHome(false);
+    // Tapping the current tab while already on its home view
+    // is a no-op (search results stay, as before); from a
+    // detail/channel/watch it resets to the tab home, and
+    // switching tabs always resets the stack to that home.
+    if (name === curTab && top && navStack.length === 1 &&
+        ((name === 'youtube' && top.view === 'yt-home') ||
+         (name === 'jellyfin' && top.view === 'jf-home'))) {
+      updateSearchUI();
+      return;
+    }
+    if (name === 'youtube') {
+      // The YouTube grid is preserved across tab switches, so
+      // the home entry adopts whatever list it currently shows.
+      navReset(navEntry('yt-home', { desc: ytListDesc || ytPlainDesc() }), { reset: 'tab' });
+    } else {
+      // Jellyfin tab landing reloads shelves + first library.
+      navReset(navEntry('jf-home', { desc: jfPlainDesc(null) }), { reset: 'jfTab' });
+    }
     var main = name === 'youtube' ? $('homeView') : $('jfView');
     main.classList.remove('tabfade');
     void main.offsetWidth;
     main.classList.add('tabfade');
-    if (name !== 'youtube') jfTabShown();
   }
   $('tabBtnYt').onclick = function () { showTab('youtube'); };
   $('tabBtnJf').onclick = function () { showTab('jellyfin'); };
@@ -2295,6 +2898,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         if (n === 'Subscriptions') ytShowSubscriptions();
         else if (n === 'Liked') ytShowLiked();
         else ytShowPlaylists();
+        var top = navTop();
+        if (top && top.view === 'yt-home') top.scroll = 0;
+        window.scrollTo(0, 0);
       };
       $('chips').appendChild(b);
     });
@@ -2306,6 +2912,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     });
   }
   function ytShowSubscriptions() {
+    var desc = ytPlainDesc();
+    desc.kind = 'personal'; desc.personal = 'subscriptions'; desc.label = 'Subscriptions'; desc.chip = '';
+    navSyncYtDesc(desc);
     var grid = $('grid');
     grid.innerHTML = ''; setStatus('Your subscriptions…');
     ytApi('subscriptions?part=snippet&mine=true&maxResults=50&order=alphabetical').then(function (d) {
@@ -2326,9 +2935,24 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         card.onclick = function () { openChannel(chId, s.snippet.title, false); };
         grid.appendChild(card);
       });
+      navScrollMaybe();
     }).catch(function () { setStatus('Could not load subscriptions — sign-in may have expired.'); renderState('Your subscriptions couldn\'t be loaded — sign-in may have expired.', true, grid, ytShowSubscriptions); });
   }
-  function ytPlaylistVideos(playlistId, label) {
+  // navMode 'push' when opened from the playlists list (Back
+  // returns to that list); 'apply' when Back/Forward/boot is
+  // rendering it; undefined replaces the current list (Liked).
+  function ytPlaylistVideos(playlistId, label, navMode) {
+    var desc = ytPlainDesc();
+    desc.kind = 'playlist'; desc.playlistId = playlistId; desc.label = label; desc.chip = '';
+    if (navMode === 'push') {
+      navPush(navEntry('yt-home', { desc: desc }));
+      navSyncYtDesc(desc);
+      window.scrollTo(0, 0);
+    } else if (navMode !== 'apply') {
+      navSyncYtDesc(desc);
+    } else {
+      ytListDesc = desc; ytListKey = ytDescKey(desc);
+    }
     var grid = $('grid');
     grid.innerHTML = ''; setStatus(label + '…');
     ytApi('playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=' + encodeURIComponent(playlistId)).then(function (d) {
@@ -2341,16 +2965,26 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var card = buildCard({ id: vid, title: p.snippet.title, channel: p.snippet.videoOwnerChannelTitle || '', channelId: p.snippet.videoOwnerChannelId || '' });
         if (card) grid.appendChild(card);
       });
+      navScrollMaybe();
     }).catch(function () { setStatus('Could not load ' + label + '.'); renderState(label + ' couldn\'t be loaded — try again.', true, grid, function () { ytPlaylistVideos(playlistId, label); }); });
   }
   function ytShowLiked() {
+    var desc = ytPlainDesc();
+    desc.kind = 'personal'; desc.personal = 'liked'; desc.label = 'Liked videos'; desc.chip = '';
+    navSyncYtDesc(desc);
     ytApi('channels?part=contentDetails&mine=true').then(function (d) {
       var likes = d && d.items && d.items[0] && d.items[0].contentDetails.relatedPlaylists.likes;
       if (!likes) { setStatus('No liked-videos playlist on this account.'); return; }
-      ytPlaylistVideos(likes, 'Liked videos');
+      ytPlaylistVideos(likes, 'Liked videos', 'apply');
+      var ldesc = ytPlainDesc();
+      ldesc.kind = 'personal'; ldesc.personal = 'liked'; ldesc.label = 'Liked videos'; ldesc.chip = '';
+      navSyncYtDesc(ldesc);
     }).catch(function () { setStatus('Could not load liked videos.'); renderState('Liked videos couldn\'t be loaded — try again.', true, $('grid'), ytShowLiked); });
   }
   function ytShowPlaylists() {
+    var desc = ytPlainDesc();
+    desc.kind = 'personal'; desc.personal = 'playlists'; desc.label = 'Your playlists'; desc.chip = '';
+    navSyncYtDesc(desc);
     var grid = $('grid');
     grid.innerHTML = ''; setStatus('Your playlists…');
     ytApi('playlists?part=snippet,contentDetails&mine=true&maxResults=50').then(function (d) {
@@ -2371,9 +3005,10 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         s1.textContent = (pl.contentDetails.itemCount || 0) + ' videos';
         tx.appendChild(tt); tx.appendChild(s1); meta.appendChild(tx);
         card.appendChild(tw); card.appendChild(meta);
-        card.onclick = function () { ytPlaylistVideos(pl.id, pl.snippet.title); };
+        card.onclick = function () { ytPlaylistVideos(pl.id, pl.snippet.title, 'push'); };
         grid.appendChild(card);
       });
+      navScrollMaybe();
     }).catch(function () { setStatus('Could not load playlists.'); renderState('Your playlists couldn\'t be loaded — try again.', true, grid, ytShowPlaylists); });
   }
   // Sign-in card boot: hidden entirely when the server has no OAuth
@@ -2435,14 +3070,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     return d;
   }
   // Play a Jellyfin item at its resume point when it has one.
-  function jfPlayItem(it, extra) {
+  function jfPlayItem(it, extra, navMode) {
     var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
     var play = { provider: 'jellyfin', id: it.id, title: it.title, duration: it.duration || undefined };
     if (extra) Object.keys(extra).forEach(function (k) { play[k] = extra[k]; });
-    startPlayback(play, startAt);
-  }
-  function jfTabShown() {
-    if (jfSess) { $('jfConnect').hidden = true; $('jfAccount').hidden = false; $('jfHome').hidden = false; jfLoadHome(); }
+    startPlayback(play, startAt, navMode);
   }
   // Continue Watching / Next Up only. Refreshed every time the
   // Jellyfin home becomes visible again — after playback the
@@ -2459,10 +3091,17 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         var row = document.createElement('div'); row.className = 'shelf';
         d.items.forEach(function (it) { row.appendChild(jfPosterCard(it, true)); });
         shelves.appendChild(h); shelves.appendChild(row);
+        navScrollMaybe();
       }).catch(function () {});
     });
   }
-  function jfLoadHome() {
+  // opts: {libId} selects that library instead of the first
+  // (refresh/boot restore); {skipGrid} leaves the grid to a
+  // search landing while shelves/libraries still populate.
+  function jfLoadHome(opts) {
+    opts = opts || {};
+    jfHomeLoaded = true;
+    jfSyncAccountUI();
     // Signed-in account card: same shape as the YouTube signed-in
     // card (avatar, name, server line, Sign out).
     $('jfAcctName').textContent = jfSess.userName ? jfSess.userName : 'Jellyfin';
@@ -2473,19 +3112,27 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     chips.innerHTML = '';
     fetch(jfQ('/api/v2/jellyfin/libraries')).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) { $('jfStatus').textContent = 'Could not load libraries — the Jellyfin session may have expired. Disconnect and reconnect.'; return; }
-      d.libraries.forEach(function (lib, i) {
+      var selected = d.libraries.filter(function (lib) { return lib.id === opts.libId; })[0] || d.libraries[0];
+      d.libraries.forEach(function (lib) {
         var b = document.createElement('button');
-        b.className = 'chip' + (i === 0 ? ' active' : '');
+        b.className = 'chip' + (selected && lib.id === selected.id ? ' active' : '');
         b.textContent = lib.name;
         b.onclick = function () {
           chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
           b.classList.add('active');
           jfLib = lib;
           jfLoadLibrary(lib);
+          var top = navTop();
+          if (top && top.view === 'jf-home') top.scroll = 0;
+          window.scrollTo(0, 0);
         };
         chips.appendChild(b);
       });
-      if (d.libraries.length) { jfLib = d.libraries[0]; jfLoadLibrary(jfLib); }
+      if (selected) {
+        jfLib = selected;
+        if (!opts.skipGrid) jfLoadLibrary(jfLib);
+        else navSyncJfDesc(jfDesc.gridMode === 'search' ? jfDesc : jfPlainDesc(selected));
+      }
       else $('jfStatus').textContent = 'No libraries on this server.';
     }).catch(function () { $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
@@ -2503,6 +3150,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var grid = $('jfGrid');
     var seq = ++jfGridSeq;
     jfGridMode = 'library';
+    navSyncJfDesc(jfPlainDesc(lib));
     if (!keep) {
       grid.innerHTML = '';
       $('jfStatus').textContent = lib.name + '…';
@@ -2520,6 +3168,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       $('jfStatus').textContent = d.items.length ? (lib.name + ' — ' + d.items.length + ' titles') : ('Nothing in ' + lib.name + ' yet.');
       grid.innerHTML = '';
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
+      navScrollMaybe();
     }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
   $('jfSort').onchange = function () { if (jfLib) jfLoadLibrary(jfLib); };
@@ -2530,6 +3179,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var seq = ++jfGridSeq;
     jfGridMode = 'search';
     jfSearchQ = q;
+    navSyncJfDesc({ gridMode: 'search', query: q, libId: '', libName: '', libType: '' });
     if (!keep) {
       grid.innerHTML = '';
       $('jfStatus').textContent = 'Searching for "' + q + '"…';
@@ -2541,6 +3191,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       $('jfStatus').textContent = d.items.length ? (d.items.length + ' result' + (d.items.length === 1 ? '' : 's') + ' for "' + q + '"') : ('Nothing found for "' + q + '".');
       grid.innerHTML = '';
       d.items.forEach(function (it) { grid.appendChild(jfPosterCard(it, false)); });
+      navScrollMaybe();
     }).catch(function () { if (seq === jfGridSeq && !keep) $('jfStatus').textContent = 'Jellyfin unreachable.'; });
   }
   // Back on Jellyfin home after playback: shelves AND the visible
@@ -2564,9 +3215,19 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!tag) return '';
     return jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW);
   }
-  function jfOpenDetail(id, card) {
+  // navMode 'apply' when Back/Forward/boot renders an existing
+  // detail entry; otherwise this pushes a new entry over the
+  // origin (shelves/grid, or the previous detail in a
+  // More-Like-This / Go-to-Series chain), capturing its scroll.
+  function jfOpenDetail(id, card, navMode, keepScroll) {
+    if (navMode !== 'apply') navPush(navEntry('jf-detail', { itemId: id, card: card || null }));
     jfDetailId = id;
+    jfDetailDomId = null;
     var seq = ++jfDetailSeq;
+    $('homeView').style.display = 'none';
+    $('watchView').style.display = 'none';
+    $('channelView').style.display = 'none';
+    $('tabBar').style.display = '';
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'block';
     $('jfDetailTitle').textContent = 'Loading…';
@@ -2578,7 +3239,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('jfSeriesBox').innerHTML = '';
     $('jfSimilarBox').innerHTML = '';
     $('jfDetailBackdrop').removeAttribute('src');
-    window.scrollTo(0, 0);
+    if (!keepScroll) window.scrollTo(0, 0);
     // Instant render from the shelf card: the detail call can take
     // tens of seconds against a debrid-backed server, and the card
     // already knows title/art/year/duration/resume. Overview, cast,
@@ -2637,13 +3298,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       jfLoadSimilar(id);
     }).catch(function () {});
   }
-  $('jfDetailBack').onclick = function () {
-    jfDetailId = null;
-    $('jfDetail').style.display = 'none';
-    $('jfView').style.display = 'block';
-    if (jfSess) jfRefreshHome();
-  };
+  $('jfDetailBack').onclick = function () { navBack(); };
   function jfRenderDetail(it) {
+    jfDetailDomId = it.id;
+    // Keep the stack entry's snapshot current (full item beats
+    // the shelf card) so walking back to this detail renders
+    // instantly with fresh Resume/watched state.
+    for (var ni = navStack.length - 1; ni >= 0; ni--) {
+      if (navStack[ni].view === 'jf-detail' && navStack[ni].itemId === it.id) {
+        navStack[ni].card = it;
+        break;
+      }
+    }
     $('jfDetailTitle').textContent = it.title;
     var subBits = [];
     if (it.type === 'Episode' && it.series) subBits.push(it.series + (it.season != null ? ' · S' + it.season : '') + (it.episode != null ? ' E' + it.episode : ''));
@@ -2850,6 +3516,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       togRow.appendChild(goBtn);
     }
     btns.appendChild(togRow);
+    navScrollMaybe();
   }
   function jfLoadSimilar(id) {
     fetch(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id))).then(function (r) { return r.json(); }).then(function (d) {
@@ -2860,6 +3527,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       var row = document.createElement('div'); row.className = 'shelf';
       d.items.forEach(function (sit) { row.appendChild(jfPosterCard(sit, false)); });
       box.appendChild(h); box.appendChild(row);
+      navScrollMaybe();
     }).catch(function () {});
   }
   function jfLoadSeasons(id, keepSeason) {
@@ -2898,6 +3566,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         chips.appendChild(b);
       });
       jfLoadEpisodes(id, start.id, list);
+      navScrollMaybe();
     }).catch(function () {});
   }
   function jfLoadEpisodes(seriesId, seasonId, list) {
@@ -2935,6 +3604,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
           row.onclick = function () { jfPlayItem(ep); };
           list.appendChild(row);
         });
+        navScrollMaybe();
       }).catch(function () {});
   }
   // This browser's own Jellyfin DeviceId, generated once and kept.
@@ -2975,10 +3645,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       $('jfPass').value = '';
       jfSess = { session: d.session, userName: d.user.name, serverName: d.server.name, url: d.server.url };
       try { localStorage.setItem('jfSession', JSON.stringify(jfSess)); } catch (e) {}
-      $('jfConnect').hidden = true;
-      $('jfAccount').hidden = false;
-      $('jfHome').hidden = false;
-      jfLoadHome();
+      jfSyncAccountUI();
+      // A deep-linked detail/watch/search that was waiting on
+      // sign-in now renders; otherwise plain library home.
+      var top = navTop();
+      if (top && (top.view === 'jf-detail' || top.view === 'jf-watch')) {
+        navShow(top, { prev: top, restore: false });
+        jfLoadHome();
+      } else if (top && top.view === 'jf-home' && top.desc && top.desc.gridMode === 'search') {
+        navShow(top, { prev: top, restore: false, reset: 'search' });
+      } else {
+        jfLoadHome();
+      }
     }).catch(function () {
       $('jfConnectBtn').disabled = false;
       $('jfConnectBtn').textContent = 'Connect';
@@ -2993,9 +3671,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jf: sid }),
     }).catch(function () {});
-    $('jfHome').hidden = true;
-    $('jfAccount').hidden = true;
-    $('jfConnect').hidden = false;
+    jfHomeLoaded = false;
+    jfDetailId = null;
+    jfDetailDomId = null;
+    jfSyncAccountUI();
+    var top = navTop();
+    if (top && top.view === 'jf-home') {
+      top.desc = jfPlainDesc(null);
+      jfDesc = top.desc;
+      navHistory(top, true);
+    }
   };
   // Progress reporting: what makes Continue Watching and watched
   // state true on the Jellyfin server. Called from the player hooks.
@@ -3020,17 +3705,21 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (jfProgTimer) { clearInterval(jfProgTimer); jfProgTimer = null; }
     if (jfPlayCtx) { jfReport('stop'); jfPlayCtx = null; }
   }
-  // Restore the saved tab on boot (watch/channel views manage their
-  // own visibility; this only applies to the home surfaces).
-  if (curTab === 'jellyfin') showTab('jellyfin');
-
   $('btnSearch').onclick = doUnifiedSearch;
   $('q').onkeydown = function (e) { if (e.key === 'Enter') doUnifiedSearch(); };
-  $('region').onchange = function () { setActiveChip('Trending'); loadTrending(); };
+  $('region').onchange = function () {
+    setActiveChip('Trending'); loadTrending();
+    var top = navTop();
+    if (top && top.view === 'yt-home') top.scroll = 0;
+    window.scrollTo(0, 0);
+  };
 
   updateSearchUI();
   if (/QtCarBrowser|Tesla/i.test(navigator.userAgent)) setStatus('Tesla detected — loading home...');
-  loadHome('');
+  // Restore the hash route (refresh/deep link), else the saved
+  // tab's home. navBoot also preloads the YouTube grid behind a
+  // Jellyfin landing, as the old boot did.
+  navBoot();
 })();
 </script>
 </body>

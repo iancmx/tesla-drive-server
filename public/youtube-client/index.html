@@ -1792,8 +1792,34 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     q.placeholder = curTab === 'jellyfin' ? 'Search your library…' : 'Search YouTube';
     document.body.setAttribute('data-tab', curTab);
   }
+  // Land on the active tab's main view, leaving detail/channel/
+  // watch views behind. Search and tab switches both go through
+  // here: results render into homeView/jfView, so submitting a
+  // search from a detail or channel page used to render invisibly
+  // behind it, and a tab switch from a detail page stacked views.
+  // Clearing jfDetailId means Back from a later playback returns
+  // to the shelves, not the detail page search navigated away
+  // from (Play -> Back from a detail page still returns there;
+  // only search/tab navigation clears it). Leaving the watch view
+  // stops playback — no invisible audio behind the results.
+  function showTabHome(forceScroll) {
+    var leaving = $('watchView').style.display === 'block' ||
+      $('channelView').style.display === 'block' ||
+      $('jfDetail').style.display === 'block';
+    if ($('watchView').style.display === 'block') stopPlayback();
+    jfDetailId = null;
+    homeScroll = 0;
+    $('watchView').style.display = 'none';
+    $('channelView').style.display = 'none';
+    $('jfDetail').style.display = 'none';
+    $('tabBar').style.display = '';
+    $('homeView').style.display = curTab === 'youtube' ? 'block' : 'none';
+    $('jfView').style.display = curTab === 'jellyfin' ? 'block' : 'none';
+    if (forceScroll || leaving) window.scrollTo(0, 0);
+  }
   function doUnifiedSearch() {
     var q = $('q').value.trim();
+    showTabHome(true);
     if (curTab === 'jellyfin') { jfDoSearch(q); return; }
     setActiveChip('');
     doSearch(q, 'Search');
@@ -1805,13 +1831,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     updateSearchUI();
     $('tabBtnYt').classList.toggle('active', name === 'youtube');
     $('tabBtnJf').classList.toggle('active', name === 'jellyfin');
-    var onYt = name === 'youtube';
-    $('homeView').style.display = onYt ? 'block' : 'none';
-    $('jfView').style.display = onYt ? 'none' : 'block';
-    (onYt ? $('homeView') : $('jfView')).classList.remove('tabfade');
-    void (onYt ? $('homeView') : $('jfView')).offsetWidth;
-    (onYt ? $('homeView') : $('jfView')).classList.add('tabfade');
-    if (!onYt) jfTabShown();
+    showTabHome(false);
+    var main = name === 'youtube' ? $('homeView') : $('jfView');
+    main.classList.remove('tabfade');
+    void main.offsetWidth;
+    main.classList.add('tabfade');
+    if (name !== 'youtube') jfTabShown();
   }
   $('tabBtnYt').onclick = function () { showTab('youtube'); };
   $('tabBtnJf').onclick = function () { showTab('jellyfin'); };

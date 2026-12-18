@@ -372,6 +372,12 @@
     this.vFeedIdx = 0; this.aFeedIdx = 0;     // decode cursors into the queues
     this.frames = [];                          // decoded VideoFrames awaiting their timestamp
     this.audioCtx = null; this.gain = null;
+    // Pending volume: setVolume() may arrive before load()
+    // creates the gain node (the client sets it first), so the
+    // value is stored here and applied whenever a gain node is
+    // created — the slider must never lie about audible volume
+    // after a restart (next video, quality/audio switch, seek).
+    this.volume = 1;
     this.sources = [];                         // scheduled BufferSources (for teardown)
     this.audioOut = [];                        // decoded AudioData awaiting scheduling
     this.clockBaseCtx = 0; this.clockBaseMedia = 0; this.pausedPos = 0;
@@ -460,6 +466,7 @@
     try {
       this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       this.gain = this.audioCtx.createGain();
+      this.gain.gain.value = this.volume;
       this.gain.connect(this.audioCtx.destination);
     } catch (e) { /* clock falls back to performance.now */ }
     this.feeds = this._makeFeeds(info);
@@ -858,7 +865,10 @@
   };
 
   WCPlayer.prototype.setVolume = function (v) {
-    if (this.gain) try { this.gain.gain.value = Math.max(0, Math.min(1, v)); } catch (e) {}
+    v = Number(v);
+    if (!isFinite(v)) return;
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.gain) try { this.gain.gain.value = this.volume; } catch (e) {}
   };
 
   WCPlayer.prototype.stats = function () {

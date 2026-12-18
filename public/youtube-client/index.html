@@ -461,7 +461,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=18"></script>
+<script src="webcodecs-player.js?v=19"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -473,6 +473,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   // (position, buffering, pause); these vars track only what the UI
   // needs around it.
   var playSeq = 0, durationSec = null, isLiveStream = false;
+  // True once the current item has played to its end: the
+  // primary button becomes Replay (VOD) instead of a Resume
+  // that claims Playing while nothing moves. Cleared by any
+  // new playback, seek, or stop.
+  var wcEnded = false;
+  // Set when a channel is opened from the watch view before
+  // the player exists (stream-info still in flight): the new
+  // player pauses itself right after load instead of playing
+  // invisibly behind the channel grid.
+  var pauseOnLoad = false;
   var baseTimeSec = 0, scrubbing = false, seekInFlight = false;
   // YouTube watch progress, local to this browser only: videoId ->
   // {pos, dur, at}. Jellyfin has its own server-side resume; this is
@@ -899,6 +909,18 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   function openChannel(channelId, channelName, fromWatch) {
     if (!channelId) return;
     channelReturn = fromWatch ? 'watch' : 'home';
+    if (fromWatch) {
+      // No mini-player: leaving the watch view for a channel must
+      // not leave audio playing with no pause control. Pause here;
+      // Back returns to the paused watch view with Resume ready.
+      if (wcActive && wcPlayer) {
+        if (!wcPlayer.paused) wcPlayer.pause();
+        if (!wcEnded) $('npState').textContent = 'Paused';
+        ytProgressRecord(true);
+      } else {
+        pauseOnLoad = true;
+      }
+    }
     $('homeView').style.display = 'none';
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'none';
@@ -933,7 +955,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   $('btnChannelBack').onclick = function () {
     $('channelView').style.display = 'none';
     if (channelReturn === 'watch' && cur) {
+      pauseOnLoad = false;
       $('watchView').style.display = 'block';
+      updateSeekUI(); // paused (or Replay) label, refreshed now
     } else {
       showHome();
     }
@@ -969,10 +993,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     var pb = $('npPause');
     if (pb) {
       var wcPausedNow = !!(wcActive && wcPlayer && wcPlayer.paused);
-      pb.innerHTML = (wcPausedNow ? ICONS.play + ' Resume' : ICONS.pause + ' Pause');
+      if (wcEnded && !isLiveStream) pb.innerHTML = ICONS.play + ' Replay';
+      else if (wcEnded) pb.innerHTML = ICONS.play + ' Ended';
+      else pb.innerHTML = (wcPausedNow ? ICONS.play + ' Resume' : ICONS.pause + ' Pause');
       // Pause works on live too: the pipe keeps buffering behind
-      // the live edge and resume picks up where you left off.
-      pb.disabled = !(wcActive && wcPlayer);
+      // the live edge and resume picks up where you left off. An
+      // ended live stream has nothing to resume, so it disables.
+      pb.disabled = !(wcActive && wcPlayer) || (wcEnded && isLiveStream);
     }
     var bf = $('bufFill'), bp = $('bufPlay');
     if (bf && bp) {
@@ -990,6 +1017,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   setInterval(updateSeekUI, 250);
   function seekTo(target) {
     if (!seekEnabled()) return;
+    wcEnded = false; // seeking back from the end revives Resume
     var t = Math.max(0, Math.min(Number(target) || 0, Math.max(0, durationSec - 0.3)));
     if (wcInfo && wcInfo.seekMode === 'restart' && cur) {
       // Remuxed Jellyfin stream: no byte ranges to jump within, so
@@ -1073,7 +1101,12 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     checkServerBoot();
     var token = ++playSeq;
     teardownStreams();
+    wcEnded = false; pauseOnLoad = false;
     cur = it; curId = it.id;
+    // Quality only steers the YouTube stream-info; Jellyfin
+    // ignores it, so changing it there full-restarted the stream
+    // for zero effect. Hide the selector for Jellyfin playback.
+    $('qualityWatch').hidden = it.provider === 'jellyfin';
     durationSec = (typeof it.duration === 'number' && it.duration > 0) ? it.duration : null;
     isLiveStream = !!(it.isLive || it.live);
     baseTimeSec = Math.max(0, Number(startSec) || 0);
@@ -1220,6 +1253,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (liveChatTimer) { clearInterval(liveChatTimer); liveChatTimer = null; }
     liveChatCont = null; liveChatVid = null;
     var box = $('liveChatBox'); if (box) box.hidden = true;
+  }
+  // The stream ended: stop polling, but keep the panel and its
+  // history on screen with a note — chat being read must not
+  // vanish the moment the stream does. liveChatVid clears so the
+  // show/hide toggle cannot restart polling a dead stream.
+  function liveChatEnded() {
+    if (liveChatTimer) { clearInterval(liveChatTimer); liveChatTimer = null; }
+    liveChatCont = null; liveChatVid = null;
+    var box = $('liveChatBox'); if (box) box.hidden = false;
+    $('liveChatNote').textContent = 'Stream ended — chat history above.';
   }
   function liveChatRender(msgs) {
     var list = $('liveChatList'); if (!list) return;
@@ -1368,13 +1411,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         },
         onEnded: function () {
           if (token !== playSeq) return;
+          wcEnded = true;
           ytProgressClear();
           setBufferingUI(false);
           // For live, both feeds ending means the stream itself
           // ended (EXT-X-ENDLIST on the playlist); the pipe does not
           // end mid-stream except on error, which the server logs.
+          // Clear the LIVE badge and keep the chat panel readable
+          // instead of hiding it out from under the reader.
           $('npState').textContent = isLiveStream ? 'Stream ended' : 'Ended';
-          if (isLiveStream) liveChatStop();
+          if (isLiveStream) { $('liveBadge').hidden = true; liveChatEnded(); }
           updateSeekUI();
         },
         onError: function (e) {
@@ -1394,6 +1440,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       var loadStart = (info.seekMode === 'restart' && typeof info.timeOffset === 'number')
         ? info.timeOffset : baseTimeSec;
       p.load(info, loadStart);
+      if (pauseOnLoad) { p.pause(); $('npState').textContent = 'Paused'; updateSeekUI(); }
       // Stall diagnostics: snapshot the player's internals a few
       // seconds in, so a play that never starts can be told apart
       // (no bytes / no samples / no decode) from the server logs.
@@ -1734,6 +1781,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     // left off — no separate Resume step.
     playSeq++;
     teardownStreams();
+    wcEnded = false; pauseOnLoad = false;
     cur = null; curId = null;
     durationSec = null; isLiveStream = false;
     baseTimeSec = 0; seekInFlight = false; scrubbing = false;
@@ -1742,6 +1790,16 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   }
 
   function togglePause() {
+    if (wcEnded && !isLiveStream && cur) {
+      // Replay from zero. Clear the saved resume position first
+      // (YouTube local progress; the Jellyfin stop report on
+      // teardown marks it watched) so nothing re-resumes at the
+      // end, and drop any stale resumeSec on the item itself.
+      ytProgressClear();
+      if (cur.resumeSec != null) cur.resumeSec = 0;
+      startPlayback(cur, 0);
+      return;
+    }
     if (wcActive && wcPlayer) {
       // A real pause: the fetch keeps buffering into the sample
       // queues, resume is instant, nothing restarts.
@@ -1755,7 +1813,15 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
   $('npPause').onclick = togglePause;
   $('btnBack').onclick = showHome;
   $('logoHome').onclick = function () { if ($('watchView').style.display === 'block') showHome(); };
+  // Volume persists across sessions; the slider restores on boot
+  // and startWCPlayback hands the value to each new player (which
+  // now stores it until its gain node exists).
+  try {
+    var savedVol = parseInt(localStorage.getItem('tdVolume'), 10);
+    if (isFinite(savedVol)) $('vol').value = Math.max(0, Math.min(100, savedVol));
+  } catch (e) {}
   $('vol').oninput = function () {
+    try { localStorage.setItem('tdVolume', String(this.value)); } catch (e) {}
     if (wcActive && wcPlayer) wcPlayer.setVolume(this.value / 100);
   };
   $('btnBack10').onclick = function () { seekBy(-10); };
@@ -1773,7 +1839,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
 
   // One quality control (in the watch view); changing it restarts
   // the stream at the current position at the new quality.
-  $('qualityWatch').onchange = function () { if (cur) startPlayback(cur, isLiveStream ? 0 : currentPosition()); };
+  $('qualityWatch').onchange = function () { if (cur && cur.provider !== 'jellyfin') startPlayback(cur, isLiveStream ? 0 : currentPosition()); };
   $('liveChatToggle').onclick = function () {
     liveChatVisible = !liveChatVisible;
     $('liveChatList').hidden = !liveChatVisible;

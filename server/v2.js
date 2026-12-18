@@ -1997,6 +1997,23 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       //   3. rewrite the stream URL extension to .mp4 (Jellyfin's
       //      stream endpoint keys the output container off it)
       const streamContainer = (m) => String((m && (m.TranscodingContainer || m.Container)) || '').toLowerCase();
+      // no-playable-source / no-stream-url used to return silently,
+      // so a live "Playback error — no-stream-url" left nothing in
+      // the logs to diagnose from. Log what the offer carried —
+      // container, codecs, support flags; never URLs or keys.
+      const describeSource = (m) => {
+        if (!m) return 'no MediaSources';
+        const ss = m.MediaStreams || [];
+        const v = ss.find((s) => s.Type === 'Video') || {};
+        const a = ss.find((s) => s.Type === 'Audio') || {};
+        const flag = (x) => x == null ? '?' : x ? 'y' : 'n';
+        return 'container=' + (m.Container || '?') +
+          ' transcodingContainer=' + (m.TranscodingContainer || '?') +
+          ' src=' + (v.Codec || '?') + '/' + (a.Codec || '?') +
+          ' directPlay=' + flag(m.SupportsDirectPlay) +
+          ' directStream=' + flag(m.SupportsDirectStream) +
+          ' transcoding=' + flag(m.SupportsTranscoding);
+      };
       const urlExt = (u) => {
         try {
           const m = /\.([a-z0-9]+)$/i.exec(new URL(u, 'http://x').pathname);
@@ -2053,9 +2070,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       };
       let info = await askPlaybackInfo();
       let ms = (info.MediaSources || [])[0];
-      if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+      if (!ms) {
+        console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer1 no-playable-source: ' + describeSource(ms));
+        return res.status(422).json({ ok: false, error: 'no-playable-source' });
+      }
       let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
-      if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
+      if (!rel) {
+        console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer1 no-stream-url: ' + describeSource(ms));
+        return res.status(422).json({ ok: false, error: 'no-stream-url' });
+      }
       const firstRel = rel;
       let mode = await evaluateOffer(rel);
       const diagStreams = ms.MediaStreams || [];
@@ -2076,9 +2099,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       if (mode !== 'hls' && mode !== 'mp4') {
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
         ms = (info.MediaSources || [])[0];
-        if (!ms) return res.status(422).json({ ok: false, error: 'no-playable-source' });
+        if (!ms) {
+          console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer2(forced) no-playable-source: ' + describeSource(ms));
+          return res.status(422).json({ ok: false, error: 'no-playable-source' });
+        }
         rel = ms.DirectStreamUrl || ms.TranscodingUrl;
-        if (!rel) return res.status(422).json({ ok: false, error: 'no-stream-url' });
+        if (!rel) {
+          console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer2(forced) no-stream-url: ' + describeSource(ms));
+          return res.status(422).json({ ok: false, error: 'no-stream-url' });
+        }
         mode = await evaluateOffer(rel);
         console.log('[v2] jellyfin stream-info id=' + id + ' offer2(forced) container=' + (streamContainer(ms) || '?') +
           ' ext=' + (urlExt(rel) || '?') + ' mode=' + mode);
@@ -2243,9 +2272,10 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     const id = String(req.query.id || '');
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
     try {
+      const t0 = Date.now();
       const it = await jfGet(client, '/Users/' + client.userId + '/Items/' + encodeURIComponent(id));
       const detStreams = ((it.MediaSources || [])[0] || {}).MediaStreams || [];
-      console.log('[v2] jellyfin detail id=' + id.slice(0, 8) + ' streams=[' +
+      console.log('[v2] jellyfin detail id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms streams=[' +
         detStreams.map((st) => st.Type + ':' + st.Index + '/' + (st.Codec || '?') + '/' + (st.Language || '-')).join(' ') + ']');
       res.json({ ok: true, item: mapJfDetail(it) });
     } catch (e) { jfErr(res)(e); }
@@ -2257,7 +2287,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     const id = String(req.query.id || '');
     if (!id) return res.status(400).json({ ok: false, error: 'id required' });
     try {
+      const t0 = Date.now();
       const r = await jfGet(client, '/Shows/' + encodeURIComponent(id) + '/Seasons?UserId=' + client.userId);
+      console.log('[v2] jellyfin seasons id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms count=' + (r.Items || []).length);
       res.json({
         ok: true,
         seasons: (r.Items || []).map((s) => ({
@@ -2278,7 +2310,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     try {
       const q = new URLSearchParams({ UserId: client.userId, Fields: 'Overview,RunTimeTicks', Limit: '300' });
       if (season) q.set('SeasonId', season);
+      const t0 = Date.now();
       const r = await jfGet(client, '/Shows/' + encodeURIComponent(id) + '/Episodes?' + q.toString());
+      console.log('[v2] jellyfin episodes id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms count=' + (r.Items || []).length);
       res.json({
         ok: true,
         episodes: (r.Items || []).map((ep) => {
@@ -2331,7 +2365,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
         UserId: client.userId, Limit: '12',
         Fields: 'RunTimeTicks,ProductionYear,SeriesName,IndexNumber,ParentIndexNumber',
       });
+      const t0 = Date.now();
       const r = await jfGet(client, '/Items/' + encodeURIComponent(id) + '/Similar?' + q.toString());
+      console.log('[v2] jellyfin similar id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms count=' + (r.Items || []).length);
       res.json({ ok: true, items: (r.Items || []).map(mapJfItem) });
     } catch (e) { jfErr(res)(e); }
   });

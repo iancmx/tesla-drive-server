@@ -2141,7 +2141,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     d.appendChild(tt);
     var sub = jfMetaLine(it);
     if (sub) { var ps = document.createElement('div'); ps.className = 'psub'; ps.textContent = sub; d.appendChild(ps); }
-    d.onclick = function () { jfOpenDetail(it.id); };
+    d.onclick = function () { jfOpenDetail(it.id, it); };
     return d;
   }
   // Play a Jellyfin item at its resume point when it has one.
@@ -2254,7 +2254,7 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (!tag) return '';
     return withKey(jfQ('/api/v2/jellyfin/image?id=' + encodeURIComponent(id) + '&type=' + type + '&maxWidth=' + maxW));
   }
-  function jfOpenDetail(id) {
+  function jfOpenDetail(id, card) {
     jfDetailId = id;
     $('jfView').style.display = 'none';
     $('jfDetail').style.display = 'block';
@@ -2268,10 +2268,36 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     $('jfSimilarBox').innerHTML = '';
     $('jfDetailBackdrop').removeAttribute('src');
     window.scrollTo(0, 0);
+    // Instant render from the shelf card: the detail call can take
+    // tens of seconds against a debrid-backed server, and the card
+    // already knows title/art/year/duration/resume. Overview, cast,
+    // stream pickers and favourite state fill in when it returns —
+    // jfRenderDetail keys each piece off field presence, so the
+    // same renderer serves the card now and the full item later.
+    var rendered = false;
+    if (card && card.id === id) { jfRenderDetail(card); rendered = true; }
+    // Seasons + similar load in parallel with the detail call, not
+    // after it. Seasons need to know it's a series — the card (or
+    // the go-to-series stub) says so; without one they wait for
+    // the detail response below.
+    var seasonsFired = false;
+    if (card && card.type === 'Series') { seasonsFired = true; jfLoadSeasons(id); }
+    jfLoadSimilar(id);
     fetch(withKey(jfQ('/api/v2/jellyfin/item?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== id || !d || !d.ok) { if (!d || !d.ok) $('jfDetailTitle').textContent = 'Could not load this title.'; return; }
+      if (jfDetailId !== id) return;
+      if (!d || !d.ok) {
+        // Keep the instant page usable; only the missing parts fail.
+        if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
+        else $('jfDetailTitle').textContent = 'Could not load this title.';
+        return;
+      }
       jfRenderDetail(d.item);
-    }).catch(function () { $('jfDetailTitle').textContent = 'Jellyfin unreachable.'; });
+      if (!seasonsFired && d.item.type === 'Series') jfLoadSeasons(id);
+    }).catch(function () {
+      if (jfDetailId !== id) return;
+      if (rendered) $('jfDetailOverview').textContent = 'Could not load full details — Play still works.';
+      else $('jfDetailTitle').textContent = 'Jellyfin unreachable.';
+    });
   }
   $('jfDetailBack').onclick = function () {
     jfDetailId = null;
@@ -2285,7 +2311,13 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     if (it.type === 'Series' && it.recursiveChildCount) subBits.push(it.recursiveChildCount + ' episodes');
     $('jfDetailSub').textContent = subBits.join(' · ');
     var bd = $('jfDetailBackdrop');
-    var bdUrl = jfImgUrl(it.id, 'Backdrop', it.backdropTag, 1280) || jfImgUrl(it.id, 'Primary', it.imageTag, 1280);
+    // Episodes rarely carry their own backdrop; it lives on the
+    // series — fall through parent art, poster, then thumb rather
+    // than rendering an empty hero (same order as the wide cards).
+    var bdUrl = jfImgUrl(it.id, 'Backdrop', it.backdropTag, 1280) ||
+      (it.parentBackdropId ? jfImgUrl(it.parentBackdropId, 'Backdrop', it.parentBackdropTag, 1280) : '') ||
+      jfImgUrl(it.id, 'Primary', it.imageTag, 1280) ||
+      jfImgUrl(it.id, 'Thumb', it.thumbTag, 1280);
     if (bdUrl) bd.src = bdUrl; else bd.removeAttribute('src');
     // Meta + cast come from library metadata (media files, NFO,
     // TMDB) — build them with textContent, never innerHTML, so a
@@ -2315,7 +2347,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       if (i) metaEl.appendChild(document.createTextNode('  ·  '));
       metaEl.appendChild(el);
     });
-    $('jfDetailOverview').textContent = it.overview || '';
+    // Overview is detail-only; until it arrives say so instead of
+    // leaving a blank gap (card/stub renders have no overview).
+    $('jfDetailOverview').textContent = it.overview != null ? it.overview : 'Loading details…';
     var castEl = $('jfDetailCast');
     castEl.textContent = '';
     if (it.cast && it.cast.length) {
@@ -2341,6 +2375,9 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }
     // Controls, grouped: play actions, then playback options
     // (audio / subtitles), then library toggles — one job per row.
+    // Play works before the detail call returns: stream-info is
+    // fetched at play time and the server picks default audio /
+    // subtitles when no index is passed (same as episode rows).
     var btns = $('jfDetailBtns');
     btns.innerHTML = '';
     var playRow = document.createElement('div'); playRow.className = 'row';
@@ -2401,46 +2438,62 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
     }
     btns.appendChild(playRow);
     if (optsRow.children.length) btns.appendChild(optsRow);
-    var watchedBtn = document.createElement('button');
-    watchedBtn.className = 'btn';
-    watchedBtn.innerHTML = it.played ? ICONS.check + ' Watched' : 'Mark watched';
-    watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
-    watchedBtn.onclick = function () {
-      var next = !it.played;
-      fetch(withKey('/api/v2/jellyfin/played'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } jfRenderDetail(it); }
-      }).catch(function () {});
-    };
-    togRow.appendChild(watchedBtn);
-    var favBtn = document.createElement('button');
-    favBtn.className = 'btn';
-    favBtn.innerHTML = (it.favourite ? ICONS.heartFill : ICONS.heart) + ' Favourite';
-    favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
-    favBtn.onclick = function () {
-      var next = !it.favourite;
-      fetch(withKey('/api/v2/jellyfin/favourite'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.ok) { it.favourite = next; favBtn.innerHTML = (next ? ICONS.heartFill : ICONS.heart) + ' Favourite'; favBtn.setAttribute('aria-pressed', next ? 'true' : 'false'); }
-      }).catch(function () {});
-    };
-    togRow.appendChild(favBtn);
-    if (it.type === 'Series') jfRenderSeries(it);
-    else if (it.type === 'Episode' && it.seriesId) {
+    // Watched state is on the card, so its toggle renders instantly;
+    // favourite state is detail-only — the button appears when the
+    // detail call returns rather than guessing its state.
+    if (it.played != null) {
+      var watchedBtn = document.createElement('button');
+      watchedBtn.className = 'btn';
+      watchedBtn.innerHTML = it.played ? ICONS.check + ' Watched' : 'Mark watched';
+      watchedBtn.setAttribute('aria-pressed', it.played ? 'true' : 'false');
+      watchedBtn.onclick = function () {
+        var next = !it.played;
+        fetch(withKey('/api/v2/jellyfin/played'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jf: jfSid(), id: it.id, played: next }),
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.ok) { it.played = next; if (next) { it.playedPct = 100; it.resumeSec = 0; } jfRenderDetail(it); }
+        }).catch(function () {});
+      };
+      togRow.appendChild(watchedBtn);
+    }
+    if (it.favourite != null) {
+      var favBtn = document.createElement('button');
+      favBtn.className = 'btn';
+      favBtn.innerHTML = (it.favourite ? ICONS.heartFill : ICONS.heart) + ' Favourite';
+      favBtn.setAttribute('aria-pressed', it.favourite ? 'true' : 'false');
+      favBtn.onclick = function () {
+        var next = !it.favourite;
+        fetch(withKey('/api/v2/jellyfin/favourite'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jf: jfSid(), id: it.id, favourite: next }),
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.ok) { it.favourite = next; favBtn.innerHTML = (next ? ICONS.heartFill : ICONS.heart) + ' Favourite'; favBtn.setAttribute('aria-pressed', next ? 'true' : 'false'); }
+        }).catch(function () {});
+      };
+      togRow.appendChild(favBtn);
+    }
+    if (it.type === 'Episode' && it.seriesId) {
       var goBtn = document.createElement('button');
       goBtn.className = 'btn';
       goBtn.textContent = 'Go to series';
-      goBtn.onclick = function () { jfOpenDetail(it.seriesId); };
+      goBtn.onclick = function () {
+        // No card for the series itself — pass a stub with what the
+        // episode knows (name + series backdrop) so the page still
+        // renders instantly and seasons load in parallel.
+        jfOpenDetail(it.seriesId, {
+          id: it.seriesId, type: 'Series', title: it.series || 'Series',
+          backdropTag: it.parentBackdropId === it.seriesId ? it.parentBackdropTag : null,
+          played: null,
+        });
+      };
       togRow.appendChild(goBtn);
     }
     btns.appendChild(togRow);
-    // More Like This
-    fetch(withKey(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(it.id)))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== it.id || !d || !d.ok || !d.items || !d.items.length) return;
+  }
+  function jfLoadSimilar(id) {
+    fetch(withKey(jfQ('/api/v2/jellyfin/similar?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== id || !d || !d.ok || !d.items || !d.items.length) return;
       var box = $('jfSimilarBox');
       box.innerHTML = '';
       var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'More like this';
@@ -2449,11 +2502,11 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
       box.appendChild(h); box.appendChild(row);
     }).catch(function () {});
   }
-  function jfRenderSeries(it) {
+  function jfLoadSeasons(id) {
     var box = $('jfSeriesBox');
     box.innerHTML = '';
-    fetch(withKey(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(it.id)))).then(function (r) { return r.json(); }).then(function (d) {
-      if (jfDetailId !== it.id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
+    fetch(withKey(jfQ('/api/v2/jellyfin/seasons?id=' + encodeURIComponent(id)))).then(function (r) { return r.json(); }).then(function (d) {
+      if (jfDetailId !== id || !d || !d.ok || !d.seasons || !d.seasons.length) return;
       var h = document.createElement('div'); h.className = 'shelfhead'; h.textContent = 'Episodes';
       box.appendChild(h);
       var chips = document.createElement('div'); chips.className = 'chips'; chips.style.padding = '0';
@@ -2467,18 +2520,21 @@ main{padding:16px 20px 32px;max-width:1280px;margin:0 auto}
         b.onclick = function () {
           chips.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
           b.classList.add('active');
-          jfLoadEpisodes(it, s.id, list);
+          jfLoadEpisodes(id, s.id, list);
         };
         chips.appendChild(b);
       });
-      jfLoadEpisodes(it, d.seasons[0].id, list);
+      jfLoadEpisodes(id, d.seasons[0].id, list);
     }).catch(function () {});
   }
-  function jfLoadEpisodes(series, seasonId, list) {
+  function jfLoadEpisodes(seriesId, seasonId, list) {
     list.innerHTML = '';
-    fetch(withKey(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(series.id) + '&season=' + encodeURIComponent(seasonId))))
+    // Sequence guard: rapid season-chip clicks race their fetches;
+    // only the latest click's response may render.
+    var seq = (list._jfSeq = (list._jfSeq || 0) + 1);
+    fetch(withKey(jfQ('/api/v2/jellyfin/episodes?id=' + encodeURIComponent(seriesId) + '&season=' + encodeURIComponent(seasonId))))
       .then(function (r) { return r.json(); }).then(function (d) {
-        if (!d || !d.ok) return;
+        if (jfDetailId !== seriesId || list._jfSeq !== seq || !d || !d.ok) return;
         d.episodes.forEach(function (ep) {
           var row = document.createElement('div'); row.className = 'eprow';
           var num = document.createElement('div'); num.className = 'enum';

@@ -414,9 +414,49 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
     let sent = 0;
     let closed = false;
     req.on('close', () => { closed = true; });
+    // Keepalive + pacing (2026-12-17): the proxies between Tower
+    // and the client (Nginx Proxy Manager, Cloudflare) buffer this
+    // stream, so the feeder races hundreds of seconds ahead of
+    // playback and demands segments Remux has not produced yet.
+    // Those fetches stall (25s timeouts, in-order retries), and
+    // during a stall no bytes flow, so once the buffered data
+    // drains the idle connection is cut by a proxy timeout and
+    // the client dies with "network error" (seen live 2026-12-17:
+    // segment_00096 fetched while playback was at 232s, repeated
+    // stalls, error after ~8 minutes, several restarts). Guards:
+    //  - Pacing: never fetch a segment more than ~90s ahead of
+    //    plausible playback position (startSec + elapsed wall
+    //    time; pauses only make the true position smaller, and
+    //    seeks start a fresh feeder with a fresh startSec).
+    //  - Keepalive: during any no-bytes period (segment retry,
+    //    pacing wait, playlist poll) emit an MP4 `free` box every
+    //    ~15s so the connection never idles long enough to be
+    //    cut. Demuxers skip free boxes; they are emitted only
+    //    between segments, never inside one, and never before
+    //    the init segment has gone out.
+    let lastWriteAt = Date.now();
+    let initSent = false;
+    let writingSegment = false;
+    let keepalives = 0;
+    let keepaliveStallLogged = false;
+    let pacingLogged = false;
+    const FREE_BOX = Buffer.from([0, 0, 0, 8, 0x66, 0x72, 0x65, 0x65]); // size 8, 'free'
+    const keepaliveTimer = setInterval(() => {
+      if (closed || !initSent || writingSegment || res.writableEnded) return;
+      if (Date.now() - lastWriteAt < 15000) return;
+      try { res.write(FREE_BOX); } catch (e) { return; }
+      sent += FREE_BOX.length;
+      lastWriteAt = Date.now();
+      keepalives++;
+      if (!keepaliveStallLogged) {
+        keepaliveStallLogged = true;
+        console.log('[v2] hls feeder keepalive: free box every 15s while waiting for a segment');
+      }
+    }, 5000);
     const writeAll = (buf) => new Promise((resolve) => {
       if (closed) return resolve(false);
       sent += buf.length;
+      lastWriteAt = Date.now();
       if (res.write(buf)) return resolve(true);
       res.once('drain', () => resolve(!closed));
     });
@@ -425,7 +465,6 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
       const master = await fetchTextAuth(entry.url, entry.token);
       const variantUrl = hlsVariantUrl(master.text, master.url);
       const sentUris = new Set();
-      let initSent = false;
       let failures = 0;
       let loggedPlaylist = false;
       let segLogCount = 0;
@@ -446,7 +485,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
             headers: entry.token ? { 'X-Emby-Token': entry.token } : {},
           });
           if (up.statusCode < 200 || up.statusCode >= 300) throw new Error('init segment HTTP ' + up.statusCode);
+          writingSegment = true;
           for await (const chunk of up) { if (!await writeAll(chunk)) break; }
+          writingSegment = false;
           initSent = true;
         }
         // Enter the playlist at the resume/seek target: on a
@@ -470,6 +511,25 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
           if (closed) break;
           const seg = parsed.segments[i];
           if (sentUris.has(seg.url)) continue;
+          // Pacing (see the keepalive note at the top of
+          // proxyHls): hold this fetch until the segment is no
+          // more than ~90s ahead of plausible playback position.
+          // seg.start is cumulative within the playlist window;
+          // convert to content time via the entry point. The
+          // wait is a no-bytes period, so the keepalive timer
+          // covers it like any other.
+          const segContentStart = entryPoint.contentStart +
+            (seg.start - parsed.segments[entryPoint.index].start);
+          let paceWaitMs = (segContentStart - 90 - (entry.startSec || 0)) * 1000 - (Date.now() - t0);
+          if (paceWaitMs > 0 && !pacingLogged) {
+            pacingLogged = true;
+            console.log('[v2] hls feeder pacing: holding segment fetches to ~90s ahead of playback');
+          }
+          while (!closed && paceWaitMs > 0) {
+            await new Promise((r) => setTimeout(r, Math.min(paceWaitMs, 1000)));
+            paceWaitMs = (segContentStart - 90 - (entry.startSec || 0)) * 1000 - (Date.now() - t0);
+          }
+          if (closed) break;
           // runtimeTicks tells the server this segment's exact
           // position (Jellyfin convention) so a transcode restart
           // seeks precisely instead of approximating by index.
@@ -540,17 +600,21 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed }) {
           }
           if (closed) break;
           if (needRepoll) break;
+          writingSegment = true;
           for await (const chunk of up) { if (!await writeAll(chunk)) break; }
+          writingSegment = false;
           sentUris.add(seg.url);
           progressed = true;
+          keepaliveStallLogged = false;
         }
         if (parsed.ended && parsed.segments.slice(entryPoint.index).every((s) => sentUris.has(s.url))) break;
         if (!progressed) await new Promise((r) => setTimeout(r, 1000));
       }
-      console.log('[v2] hls feeder done sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
+      console.log('[v2] hls feeder done sent=' + sent + ' keepalives=' + keepalives + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
     } catch (e) {
-      console.error('[v2] hls feeder failed sent=' + sent + ': ' + e.message);
+      console.error('[v2] hls feeder failed sent=' + sent + ' keepalives=' + keepalives + ': ' + e.message);
     }
+    clearInterval(keepaliveTimer);
     if (!res.writableEnded) res.end();
   }
 

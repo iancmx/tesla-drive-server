@@ -1879,6 +1879,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     if (!id) return res.status(400).json({ ok: false, error: 'bad-request' });
     const audioIdx = parseInt(req.query.audio, 10);
     const startSec = Math.max(0, Number(req.query.start) || 0);
+    // Version (MediaSource) choice from the detail page. Ids are
+    // Jellyfin UUIDs (dashed or not); anything else is rejected
+    // before it reaches the PlaybackInfo body.
+    const sourceId = String(req.query.source || '');
+    if (sourceId && !/^[A-Za-z0-9_-]{1,64}$/.test(sourceId)) {
+      return res.status(400).json({ ok: false, error: 'bad-request' });
+    }
     try {
       const body = {
         UserId: client.userId, StartTimeTicks: Math.round(startSec * 1e7), IsPlayback: true, AutoOpenLiveStream: true,
@@ -1886,6 +1893,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         // are delivered separately as WebVTT (see the subtitle
         // endpoint) so they never force a burn-in transcode.
         ...(Number.isInteger(audioIdx) ? { AudioStreamIndex: audioIdx } : {}),
+        // Ask for the chosen version explicitly; without this the
+        // server offers its own first choice (the 720p surprise).
+        ...(sourceId ? { MediaSourceId: sourceId } : {}),
         DeviceProfile: {
           Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
           DirectPlayProfiles: [{ Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Type: 'Video' }],
@@ -2017,8 +2027,27 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         }
         return sniffContainer(absolute(offerRel));
       };
+      // The offer for the chosen version: PlaybackInfo may return
+      // only that source or all of them — match by id (dash/case
+      // insensitive, servers differ) instead of trusting [0]. A
+      // requested id the server no longer returns (stale memory)
+      // falls back to the first offer and says so in the log
+      // rather than failing playback outright.
+      const normId = (v) => String(v || '').replace(/-/g, '').toLowerCase();
+      const pickSource = (sources) => {
+        const list = sources || [];
+        if (!sourceId) return list[0];
+        const hit = list.find((m) => normId(m.Id) === normId(sourceId));
+        if (hit) return hit;
+        if (list.length) {
+          console.log('[v2] jellyfin stream-info id=' + id.slice(0, 8) +
+            ' requested source ' + sourceId.slice(0, 8) + ' not offered (' +
+            list.length + ' source(s)); playing first offer');
+        }
+        return list[0];
+      };
       let info = await askPlaybackInfo();
-      let ms = (info.MediaSources || [])[0];
+      let ms = pickSource(info.MediaSources);
       if (!ms) {
         console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer1 no-playable-source: ' + describeSource(ms));
         return res.status(422).json({ ok: false, error: 'no-playable-source' });
@@ -2047,7 +2076,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         ' params=' + diagParams);
       if (mode !== 'hls' && mode !== 'mp4') {
         info = await askPlaybackInfo({ EnableDirectPlay: false, EnableDirectStream: false, EnableTranscoding: true });
-        ms = (info.MediaSources || [])[0];
+        ms = pickSource(info.MediaSources);
         if (!ms) {
           console.error('[v2] jellyfin stream-info id=' + id.slice(0, 8) + ' offer2(forced) no-playable-source: ' + describeSource(ms));
           return res.status(422).json({ ok: false, error: 'no-playable-source' });
@@ -2101,7 +2130,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
             });
       const vStream = (ms.MediaStreams || []).find((s) => s.Type === 'Video') || {};
       const aStream = (ms.MediaStreams || []).find((s) => s.Type === 'Audio') || {};
-      console.log('[v2] jellyfin streams id=' + id.slice(0, 8) + ' [' +
+      console.log('[v2] jellyfin streams id=' + id.slice(0, 8) +
+        ' source=' + String(ms.Id || '?').slice(0, 8) +
+        (sourceId ? ' (requested ' + sourceId.slice(0, 8) + ')' : '') + ' [' +
         msStreams.map((st) => st.Type + ':' + st.Index + '/' + (st.Codec || '?') + '/' + (st.Language || '-')).join(' ') + ']');
       console.log('[v2] jellyfin stream-info id=' + id + ' direct=' + !!ms.DirectStreamUrl + ' transcode=' + !!ms.TranscodingUrl +
         ' container=' + (streamContainer(ms) || '?') +
@@ -2196,6 +2227,29 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       })),
     };
   }
+  // One playable version of an item. Everything the version
+  // selector labels itself with, plus that version's own
+  // audio/subtitle tracks (indices are per-source, so the
+  // pickers must rebuild from these when the version changes).
+  // No URLs, no keys; name falls back to the file basename.
+  function mapJfSource(ms) {
+    const streams = (ms && ms.MediaStreams) || [];
+    const v = streams.find((st) => st.Type === 'Video') || {};
+    const base = String(ms.Path || '').split(/[\/]/).pop();
+    return {
+      id: ms.Id || null,
+      name: ms.Name || base || '',
+      container: ms.Container || '',
+      width: v.Width || null,
+      height: v.Height || null,
+      videoCodec: v.Codec || '',
+      audioCodecs: [...new Set(streams.filter((st) => st.Type === 'Audio').map((st) => st.Codec).filter(Boolean))],
+      bitrate: ms.Bitrate || v.Bitrate || null,
+      size: ms.Size || null,
+      runtimeSec: ms.RunTimeTicks ? Math.round(ms.RunTimeTicks / 1e7) : null,
+      streams: mapJfStreams(ms),
+    };
+  }
   function mapJfDetail(it) {
     const ud = it.UserData || {};
     const base = mapJfItem(it);
@@ -2211,6 +2265,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     base.childCount = it.ChildCount != null ? it.ChildCount : null;
     base.recursiveChildCount = it.RecursiveChildCount != null ? it.RecursiveChildCount : null;
     base.streams = mapJfStreams((it.MediaSources || [])[0]);
+    // Always present (possibly empty/single): the client shows
+    // the version selector only when there is a real choice.
+    base.mediaSources = (it.MediaSources || []).map(mapJfSource);
     return base;
   }
   const jfErr = (res) => (e) => {
@@ -2227,7 +2284,8 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       const t0 = Date.now();
       const it = await jfGet(client, '/Users/' + client.userId + '/Items/' + encodeURIComponent(id));
       const detStreams = ((it.MediaSources || [])[0] || {}).MediaStreams || [];
-      console.log('[v2] jellyfin detail id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms streams=[' +
+      console.log('[v2] jellyfin detail id=' + id.slice(0, 8) + ' in ' + (Date.now() - t0) + 'ms sources=' +
+        (it.MediaSources || []).length + ' streams=[' +
         detStreams.map((st) => st.Type + ':' + st.Index + '/' + (st.Codec || '?') + '/' + (st.Language || '-')).join(' ') + ']');
       res.json({ ok: true, item: mapJfDetail(it) });
     } catch (e) { jfErr(res)(e); }
@@ -2445,9 +2503,12 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     return cues.sort((a, b) => a.start - b.start);
   }
 
-  async function extractEmbeddedSubtitles(client, id, index) {
+  async function extractEmbeddedSubtitles(client, id, index, sourceId) {
     const body = {
       UserId: client.userId, IsPlayback: true, AutoOpenLiveStream: true,
+      // Track indices are per-version: extract from the version
+      // being played, not whichever the server offers first.
+      ...(sourceId && /^[A-Za-z0-9_-]{1,64}$/.test(sourceId) ? { MediaSourceId: sourceId } : {}),
       DeviceProfile: {
         Name: 'TeslaDrive WebCodecs', MaxStreamingBitrate: 40000000,
         // Ask for direct play of the original container: the
@@ -2466,7 +2527,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       headers: { ...jfHeaders(client), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const ms = (info.MediaSources || [])[0] || {};
+    const normId = (v) => String(v || '').replace(/-/g, '').toLowerCase();
+    const ms = (info.MediaSources || []).find((m) => sourceId && normId(m.Id) === normId(sourceId)) ||
+      (info.MediaSources || [])[0] || {};
     let rel = ms.DirectStreamUrl || ms.TranscodingUrl;
     if (!rel) {
       // Direct-play offers often carry no URL: the client
@@ -2584,7 +2647,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
           // bytes carrying every track) and extract the subtitle
           // track with ffmpeg here. Reads much of the file, so
           // cues are cached; first selection may take a while.
-          cues = await extractEmbeddedSubtitles(client, id, parseInt(index, 10));
+          cues = await extractEmbeddedSubtitles(client, id, parseInt(index, 10), ms);
         }
         if (!cues || !cues.length) throw lastErr || new Error('no cues parsed');
         jfCueCache.set(cacheKey, cues);

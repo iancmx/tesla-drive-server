@@ -337,6 +337,8 @@ input[type=range].bigslider:disabled{opacity:.35;cursor:default}
 .jfbtns .bigbtn svg{width:20px;height:20px;fill:#fff;flex:none}
 .jfbtns select{background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font-size:15px;padding:11px 12px;min-height:56px;max-width:250px}
 .jfbtns label{color:var(--sub);font-size:15px}
+.jfbtns .jf-pickers{display:contents}
+.jfbtns select#jfVersionSel{max-width:none;flex:1 1 280px}
 .eplist{display:flex;flex-direction:column;gap:10px;margin-top:6px}
 .eprow{display:flex;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;align-items:flex-start}
 .eprow:active{transform:scale(.995)}
@@ -3310,7 +3312,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     $('npState').textContent = loadLabel;
     setBufferingUI(true, loadLabel);
     var url = it.provider === 'jellyfin'
-      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
+      ? jfQ('/api/v2/jellyfin/stream-info?id=' + encodeURIComponent(it.id) + (it.jfSourceId ? '&source=' + encodeURIComponent(it.jfSourceId) : '') + (it.jfAudioIndex != null ? '&audio=' + it.jfAudioIndex : '') + '&start=' + Math.round(baseTimeSec))
       : '/api/v2/stream-info?provider=youtube&v=' + encodeURIComponent(it.id) + '&quality=' + encodeURIComponent($('qualityWatch').value);
     fetch(url).then(function (r) { return r.json(); }).then(function (info) {
       if (token !== playSeq) return;
@@ -4898,6 +4900,10 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       if (top) navVisibility(top);
       return;
     }
+    if (!extra || !extra.jfSourceId) {
+      var rememberedVersion = jfRememberedVersion(it.id);
+      if (rememberedVersion) extra = Object.assign({}, extra || {}, { jfSourceId: rememberedVersion });
+    }
     var startAt = (it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30) ? it.resumeSec : 0;
     startPlayback(jfPlayObj(it, extra), startAt, navMode, opts);
   }
@@ -5436,6 +5442,29 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     });
   }
   $('jfDetailBack').onclick = function () { navBack(); };
+  // Version (MediaSource) choice, remembered per item: reopening
+  // detail preselects it, and direct plays (episode row, series
+  // primary) honor it. Per-episode, not per-series — versions
+  // are files, and files differ per episode.
+  function jfRememberedVersion(itemId) {
+    try { return localStorage.getItem('jfVersion:' + itemId) || null; } catch (e) { return null; }
+  }
+  function jfSaveVersion(itemId, sourceId) {
+    try { localStorage.setItem('jfVersion:' + itemId, sourceId); } catch (e) {}
+  }
+  function jfVersionLabel(v) {
+    var bits = [];
+    if (v.height) bits.push(v.height + 'p');
+    if (v.videoCodec) bits.push(String(v.videoCodec).toUpperCase());
+    if (v.audioCodecs && v.audioCodecs.length) {
+      bits.push(v.audioCodecs.map(function (c) { return String(c).toUpperCase(); }).join('/'));
+    }
+    if (v.bitrate) bits.push((v.bitrate / 1e6).toFixed(v.bitrate >= 1e7 ? 0 : 1) + ' Mbps');
+    if (v.size) bits.push(v.size >= 1e9 ? (v.size / 1e9).toFixed(1) + ' GB' : Math.round(v.size / 1e6) + ' MB');
+    var label = bits.join(' · ');
+    if (v.name) label = label ? label + ' — ' + v.name : v.name;
+    return label || 'Version';
+  }
   function jfResumable(it) {
     return !!(it.resumeSec && it.resumeSec > 15 && it.duration && it.resumeSec < it.duration - 30);
   }
@@ -5676,9 +5705,10 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
     var optsRow = document.createElement('div'); optsRow.className = 'row opts';
     var togRow = document.createElement('div'); togRow.className = 'row toggles';
     var playable = it.type !== 'Series';
-    var audioSel = null, subSel = null;
+    var audioSel = null, subSel = null, versionSel = null;
     function playExtra() {
       var extra = {};
+      if (versionSel && versionSel.value !== '') extra.jfSourceId = versionSel.value;
       if (audioSel && audioSel.value !== '') extra.jfAudioIndex = parseInt(audioSel.value, 10);
       if (subSel && subSel.value !== '') extra.jfSubIndex = parseInt(subSel.value, 10);
       return extra;
@@ -5706,9 +5736,19 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         optsRow.className += ' reserved';
         optsRow.textContent = 'Loading audio and subtitle options…';
       } else {
-        var streams = it.streams;
+        // Version selector (multi-version items only) + the
+        // audio/subtitle pickers for the chosen version. Track
+        // indices are per-version, so changing version rebuilds
+        // the pickers from that version's own streams — a stale
+        // index would point at the wrong track or none.
+        var versions = (it.mediaSources || []).filter(function (v) { return v && v.id; });
+        var pickers = document.createElement('span');
+        pickers.className = 'jf-pickers';
+        function renderPickers(streams) {
+          pickers.innerHTML = '';
+          audioSel = null; subSel = null;
         if (streams.audio.length > 1) {
-          var al = document.createElement('label'); al.textContent = 'Audio'; optsRow.appendChild(al);
+          var al = document.createElement('label'); al.textContent = 'Audio'; pickers.appendChild(al);
           audioSel = document.createElement('select');
           audioSel.id = 'jfAudioSel';
           streams.audio.forEach(function (a) {
@@ -5717,10 +5757,10 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
             if (a.isDefault) o.selected = true;
             audioSel.appendChild(o);
           });
-          optsRow.appendChild(audioSel);
+          pickers.appendChild(audioSel);
         }
         if (streams.subtitles.length) {
-          var sl = document.createElement('label'); sl.textContent = 'Subtitles'; optsRow.appendChild(sl);
+          var sl = document.createElement('label'); sl.textContent = 'Subtitles'; pickers.appendChild(sl);
           subSel = document.createElement('select');
           subSel.id = 'jfSubSel';
           var none = document.createElement('option'); none.value = ''; none.textContent = 'Off';
@@ -5749,7 +5789,39 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
             var picked = streams.subtitles.filter(function (s) { return String(s.index) === subSel.value; })[0];
             ccSaveJfPref((picked && ccNormLang(picked.lang)) || 'off');
           };
-          optsRow.appendChild(subSel);
+          pickers.appendChild(subSel);
+        }
+        }
+        if (versions.length > 1) {
+          var vl = document.createElement('label');
+          vl.textContent = 'Version';
+          vl.setAttribute('for', 'jfVersionSel');
+          optsRow.appendChild(vl);
+          versionSel = document.createElement('select');
+          versionSel.id = 'jfVersionSel';
+          versionSel.setAttribute('aria-label', 'Version');
+          // Default is the first version — what Play did before
+          // this selector existed — unless a remembered choice
+          // for this item is still among the versions.
+          var rememberedId = jfRememberedVersion(it.id);
+          var chosen = versions.filter(function (v) { return v.id === rememberedId; })[0] || versions[0];
+          versions.forEach(function (v) {
+            var o = document.createElement('option');
+            o.value = v.id; o.textContent = jfVersionLabel(v);
+            if (v.id === chosen.id) o.selected = true;
+            versionSel.appendChild(o);
+          });
+          versionSel.onchange = function () {
+            jfSaveVersion(it.id, versionSel.value);
+            var v = versions.filter(function (x) { return x.id === versionSel.value; })[0];
+            if (v) renderPickers(v.streams);
+          };
+          optsRow.appendChild(versionSel);
+          optsRow.appendChild(pickers);
+          renderPickers(chosen.streams);
+        } else {
+          optsRow.appendChild(pickers);
+          renderPickers(it.streams);
         }
       }
     } else {

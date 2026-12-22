@@ -137,6 +137,13 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
   // slots. Two slots = one live play at a time; a second live play
   // gets 503 'busy' rather than queueing behind Jellyfin work.
   const liveFfLimit = createLimiter(2, 10000);
+  // Feeder session ids in logs: two feeders for the same item
+  // routinely overlap (a superseded session's close propagates
+  // through the proxies tens of seconds late), and without ids
+  // their log lines interleave into a false story — 2026-12-21
+  // a dead session's segment_00007 timeout read as the live
+  // session (entry seg#114) dying.
+  let hlsFeederSeq = 0;
 
   // ---- media range proxy -------------------------------------------
   // Remux pipe: the source serves a container the player cannot
@@ -292,12 +299,35 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     return fetchTextHeaders(urlStr, token ? { 'X-Emby-Token': token } : {});
   }
   async function fetchTextHeaders(urlStr, headers) {
-    const { up, url } = await fetchUpstream(urlStr, { headers });
+    // Bounded: a playlist fetch that hangs forever leaves the
+    // feeder zombie (keepalives flowing, no segments, no error)
+    // and the client buffering against a frozen picture. The
+    // feeder's playlist retry loop can only retry what fails.
+    let playlistTimedOut = false;
+    const pendingFetch = fetchUpstream(urlStr, { headers });
+    pendingFetch.then((f) => {
+      if (playlistTimedOut) { try { f.req.destroy(); } catch (e) {} }
+    }).catch(() => {});
+    let fetched;
+    try {
+      fetched = await Promise.race([
+        pendingFetch,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('playlist fetch timeout')), 15000)),
+      ]);
+    } catch (e) {
+      playlistTimedOut = true;
+      throw e;
+    }
+    const { up, url } = fetched;
     const chunks = [];
     await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        try { fetched.req.destroy(); } catch (e) {}
+        reject(new Error('playlist fetch timeout'));
+      }, 15000);
       up.on('data', (c) => chunks.push(c));
-      up.on('end', resolve);
-      up.on('error', reject);
+      up.on('end', () => { clearTimeout(timer); resolve(); });
+      up.on('error', (e) => { clearTimeout(timer); reject(e); });
     });
     if (up.statusCode < 200 || up.statusCode >= 300) {
       throw new Error('HTTP ' + up.statusCode + ' from ' + new URL(urlStr).pathname);
@@ -417,9 +447,11 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'HEAD') return res.end();
     const t0 = Date.now();
+    const feederId = ++hlsFeederSeq;
     let sent = 0;
     let closed = false;
     req.on('close', () => { closed = true; });
+    res.on('close', () => { closed = true; });
     // Keepalive + pacing (2026-12-17): the proxies between Tower
     // and the client (Nginx Proxy Manager, Cloudflare) buffer this
     // stream, so the feeder races hundreds of seconds ahead of
@@ -456,7 +488,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       keepalives++;
       if (!keepaliveStallLogged) {
         keepaliveStallLogged = true;
-        console.log('[v2] hls feeder keepalive: free box every 15s while waiting for a segment');
+        console.log('[v2] hls feeder keepalive id=' + feederId + ': free box every 15s while waiting for a segment');
       }
     }, 5000);
     const writeAll = (buf) => new Promise((resolve) => {
@@ -464,9 +496,22 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       sent += buf.length;
       lastWriteAt = Date.now();
       if (res.write(buf)) return resolve(true);
-      res.once('drain', () => resolve(!closed));
+      // Backpressure wait must also wake on close: a client that
+      // disconnects while the socket buffer is full may never
+      // emit 'drain', leaving this promise — and the feeder —
+      // pending forever with no done log.
+      const done = (ok) => {
+        res.removeListener('drain', onDrain);
+        res.removeListener('close', onClose);
+        resolve(ok && !closed);
+      };
+      const onDrain = () => done(true);
+      const onClose = () => done(false);
+      res.once('drain', onDrain);
+      res.once('close', onClose);
     });
-    console.log('[v2] hls feeder start path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
+    console.log('[v2] hls feeder start id=' + feederId + ' startSec=' + Math.round(entry.startSec || 0) +
+      ' path=' + (() => { try { return new URL(entry.url).pathname; } catch (e) { return '?'; } })());
     try {
       const master = await fetchTextAuth(entry.url, entry.token);
       const variantUrl = hlsVariantUrl(master.text, master.url);
@@ -503,7 +548,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         const entryPoint = hlsEntryPoint(parsed, entry.startSec || 0);
         if (!loggedPlaylist) {
           loggedPlaylist = true;
-          console.log('[v2] hls feeder playlist mediaSeq=' + parsed.mediaSequence +
+          console.log('[v2] hls feeder playlist id=' + feederId + ' mediaSeq=' + parsed.mediaSequence +
             ' segments=' + parsed.segments.length + ' ended=' + parsed.ended +
             ' first=' + (parsed.segments[0] ? new URL(parsed.segments[0].url).pathname : '-') +
             ' entry=' + (entryPoint ? ('seg#' + entryPoint.index + ' at ' + Math.round(entryPoint.contentStart) + 's') : 'not-grown-yet'));
@@ -529,7 +574,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
           let paceWaitMs = (segContentStart - 90 - (entry.startSec || 0)) * 1000 - (Date.now() - t0);
           if (paceWaitMs > 0 && !pacingLogged) {
             pacingLogged = true;
-            console.log('[v2] hls feeder pacing: holding segment fetches to ~90s ahead of playback');
+            console.log('[v2] hls feeder pacing id=' + feederId + ': holding segment fetches to ~90s ahead of playback');
           }
           while (!closed && paceWaitMs > 0) {
             await new Promise((r) => setTimeout(r, Math.min(paceWaitMs, 1000)));
@@ -569,8 +614,15 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
           for (let attempt = 1; ; attempt++) {
             if (closed) break;
             let pendingReq = null;
+            let fetchTimedOut = false;
             const pending = fetchUpstream(segUrl, { headers: entry.token ? { 'X-Emby-Token': entry.token } : {} });
-            pending.then((f) => { pendingReq = f.req; }).catch(() => {});
+            pending.then((f) => {
+              pendingReq = f.req;
+              // Headers arriving after the timeout already fired:
+              // destroy now, or the hung request outlives its
+              // retry and contends with it upstream.
+              if (fetchTimedOut) { try { pendingReq.destroy(); } catch (_) {} }
+            }).catch(() => {});
             let timer;
             try {
               const fetched = await Promise.race([
@@ -581,9 +633,10 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
               up = fetched.up;
             } catch (e) {
               clearTimeout(timer);
+              fetchTimedOut = true;
               if (pendingReq) { try { pendingReq.destroy(); } catch (_) {} }
               pending.catch(() => {});
-              console.log('[v2] hls feeder segment ' + new URL(seg.url).pathname +
+              console.log('[v2] hls feeder segment id=' + feederId + ' ' + new URL(seg.url).pathname +
                 ' fetch failed after ' + (Date.now() - segT0) + 'ms: ' + e.message +
                 ' (retrying same segment, attempt ' + attempt + ')');
               if (attempt >= 10) { needRepoll = true; break; }
@@ -616,9 +669,9 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         if (parsed.ended && parsed.segments.slice(entryPoint.index).every((s) => sentUris.has(s.url))) break;
         if (!progressed) await new Promise((r) => setTimeout(r, 1000));
       }
-      console.log('[v2] hls feeder done sent=' + sent + ' keepalives=' + keepalives + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
+      console.log('[v2] hls feeder done id=' + feederId + ' sent=' + sent + ' keepalives=' + keepalives + ' in ' + (Date.now() - t0) + 'ms' + (closed ? ' (client closed)' : ''));
     } catch (e) {
-      console.error('[v2] hls feeder failed sent=' + sent + ' keepalives=' + keepalives + ': ' + e.message);
+      console.error('[v2] hls feeder failed id=' + feederId + ' sent=' + sent + ' keepalives=' + keepalives + ': ' + e.message);
     }
     clearInterval(keepaliveTimer);
     if (!res.writableEnded) res.end();

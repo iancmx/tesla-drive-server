@@ -687,7 +687,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
 </div>
 
 <script src="mp4box.all.min.js"></script>
-<script src="webcodecs-player.js?v=21"></script>
+<script src="webcodecs-player.js?v=22"></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -3238,6 +3238,7 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
       case 'decoder-failed': return "This video couldn't be decoded.";
       case 'media-fetch-failed': return "The video stream couldn't be loaded — try again.";
       case 'media-network-failed': return 'The connection to the server was lost — check the connection and try again.';
+      case 'playback-stalled': return 'Playback stalled — tap Retry to resume where it froze.';
       case 'too-many-attempts': return 'Too many failed access attempts — try again in 15 minutes.';
       case 'unauthorized': return 'This server needs its access key — reopen TeslaDrive with the key link.';
     }
@@ -3409,8 +3410,20 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
         },
         onError: function (e) {
           if (token !== playSeq) return;
-          beaconDiag('wc-error', { err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube', firstFrame: wcFirstFrame });
-          showPlaybackError(e, currentPosition());
+          // A stall failure carries the last rendered frame as
+          // its retry point: the clock position at failure time
+          // may already have run past anything actually seen.
+          var retryPos = (e && typeof e.retryPos === 'number') ? e.retryPos : currentPosition();
+          beaconDiag('wc-error', {
+            err: String(e && (e.code || e.message) || e).slice(0, 120), provider: it.provider || 'youtube', firstFrame: wcFirstFrame,
+            pos: +currentPosition().toFixed(2), retryPos: +retryPos.toFixed(2),
+            lastDrawn: p._lastDrawnTs != null ? +p._lastDrawnTs.toFixed(2) : null,
+            frames: p.stats().framesRendered,
+            vq: p.vQueue.length - p.vFeedIdx, aq: p.aQueue.length - p.aFeedIdx,
+            aSched: p._aSched || 0, vBuf: p.frames.length,
+            bytes: p.feeds.map(function (f) { return f.offset; }),
+          });
+          showPlaybackError(e, retryPos);
         },
       });
       wcPlayer = p;
@@ -6262,6 +6275,13 @@ body[data-tab="youtube"] #tabBtnJf{background:transparent;color:var(--sub)}
   function jfReport(event) {
     if (!jfPlayCtx) return;
     var pos = (wcActive && wcPlayer) ? wcPlayer.position() : (jfPlayCtx.lastPos || 0);
+    // Resume points must never run ahead of presented media:
+    // player.position() is already capped at the last drawn
+    // frame (+ epsilon), and this clamp keeps that guarantee
+    // even if a future player change loosens it.
+    if (wcActive && wcPlayer && wcPlayer._lastDrawnTs != null) {
+      pos = Math.min(pos, wcPlayer._lastDrawnTs + 1);
+    }
     jfPlayCtx.lastPos = pos;
     try {
       jfFetch('/api/v2/jellyfin/progress', {

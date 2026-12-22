@@ -103,6 +103,7 @@
     this._abort = null;
     this.fragments = null;     // [{t, off}] segment index from the server (sidx), when the file has one
     this._shift = null;        // {from, base}: after a byte jump, appended bytes are re-based to base + (real - from)
+    this.readTimeoutMs = 45000; // no bytes this long while playing = dead connection (see _pump)
     this._wireFile();
   }
 
@@ -266,7 +267,34 @@
         // typical stalls without unbounded memory.
         while (!self.aborted && gen === (self._gen || 0) && self.hooks.queueAheadSec(self.carriesVideo ? 'video' : 'audio') > 75) await sleep(150);
         if (self.aborted || gen !== (self._gen || 0)) return;
-        var r = await reader.read();
+        // A connection killed silently by a proxy (no FIN, no
+        // error) leaves reader.read() pending forever: no bytes,
+        // no onError, and the player starves behind a frozen
+        // picture while its clock runs on. Healthy stalls still
+        // deliver bytes — the HLS feeder emits a keepalive free
+        // box every ~15s while it retries a segment — so 45s of
+        // total silence while playing is a dead connection, and
+        // it must surface as one. Paused playback is exempt: the
+        // user may resume minutes later, and the backpressure
+        // wait above already covers the not-reading case.
+        var readPromise = reader.read();
+        var readSince = Date.now();
+        var r = null;
+        for (;;) {
+          var raced = await Promise.race([
+            readPromise.then(function (v) { return { v: v }; }),
+            sleep(5000).then(function () { return null; }),
+          ]);
+          if (raced) { r = raced.v; break; }
+          if (self.aborted || gen !== (self._gen || 0)) return;
+          if (self.hooks.isPlaying && !self.hooks.isPlaying()) { readSince = Date.now(); continue; }
+          if (Date.now() - readSince > self.readTimeoutMs) {
+            try { ac.abort(); } catch (e) {}
+            var rerr = new Error('media read timeout');
+            rerr.code = 'media-network-failed';
+            throw rerr;
+          }
+        }
         if (r.done) break;
         var chunk = r.value;
         var ab = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
@@ -435,6 +463,23 @@
     this.audioUnavailable = false;
     this.fatal = false; // set by _fatal; freezes all state repainting
     this._raf = 0;
+    // Free-running-clock guard (2026-12-21): position is derived
+    // from the AudioContext clock, which advances whether or not
+    // any media is actually being rendered. When the decoders or
+    // the render loop wedge (or data starves), the raw clock ran
+    // minutes past the frozen picture, the progress bar marched
+    // on, and Jellyfin's resume point was corrupted ahead of
+    // anything Ian had seen. _lastDrawnTs anchors position to
+    // media that truly reached the screen; the watchdog below
+    // freezes the clock at that anchor (+ epsilon, or the end of
+    // scheduled audio) and, if data is queued but nothing has
+    // rendered or sounded for 8s on a visible page, fails loudly
+    // with Retry at the freeze frame instead of lying.
+    this._lastDrawnTs = null;
+    this._lastProgressWall = 0;
+    this._wdFrames = 0;
+    this._wdSched = 0;
+    this._watchdogTimer = null;
   }
 
   WCPlayer.supported = function () {
@@ -463,6 +508,7 @@
       onEnded: function () { self._maybeEnded(); },
       onError: function (e) { self._fatal(e); },
       queueAheadSec: function (kind) { return self._queueAheadSec(kind); },
+      isPlaying: function () { return !self.paused; },
     };
     var feeds = [];
     if (byKind.av) {
@@ -517,6 +563,13 @@
     this.dropUntilUs = this.pausedPos * 1e6;
     this.started = false;
     this.endedFired = false;
+    this._lastDrawnTs = null;
+    this._lastProgressWall = performance.now();
+    this._wdFrames = this.framesRendered;
+    this._wdSched = this._aSched || 0;
+    if (this._watchdogTimer) clearInterval(this._watchdogTimer);
+    var wdSelf = this;
+    this._watchdogTimer = setInterval(function () { wdSelf._watchdogTick(); }, 500);
     this.clearFrame();
     var kinds = (info.tracks || []).map(function (t) { return t.kind; });
     this.audioExpected = kinds.indexOf('audio') >= 0 || kinds.indexOf('av') >= 0;
@@ -889,8 +942,85 @@
     if (!this.started) return this.pausedPos;
     if (this.paused) return this.pausedPos;
     var p = this.clockBaseMedia + (this._nowSec() - this.clockBaseCtx);
+    // Never report past presented media (+ epsilon): between
+    // watchdog ticks the raw clock may already have outrun a
+    // wedge, and every consumer of position() — seek UI,
+    // Jellyfin progress, local resume — must stay truthful.
+    p = Math.min(p, this._mediaCap(p));
     if (this.duration != null) p = Math.min(p, this.duration);
     return Math.max(0, p);
+  };
+
+  // The furthest media time that has actually been presented:
+  // the last drawn frame, or the end of audio already scheduled
+  // on the context (background audio playback, where rAF stops
+  // but sound continues, must be allowed to advance). A decoded
+  // frame waiting in the buffer may raise the cap to its own
+  // timestamp as the clock reaches it (sparse/low-fps content),
+  // but never beyond it.
+  WCPlayer.prototype._mediaCap = function (rawPos) {
+    var cap = this.pausedPos || 0;
+    if (this._lastDrawnTs != null) cap = Math.max(cap, this._lastDrawnTs);
+    if (this._nextAudioCtx != null) {
+      cap = Math.max(cap, this.clockBaseMedia + (this._nextAudioCtx - this.clockBaseCtx));
+    }
+    if (this.frames.length) {
+      var nextTs = this.frames[0].timestamp / 1e6;
+      if (nextTs > cap) cap = Math.max(cap, Math.min(nextTs, rawPos));
+    }
+    return cap + 1; // epsilon: a frame's own duration, scheduling jitter
+  };
+
+  WCPlayer.prototype._watchdogTick = function () {
+    if (this.destroyed || this.fatal || !this.started || this.paused || this.endedFired) return;
+    var now = performance.now();
+    if (this.framesRendered !== this._wdFrames || (this._aSched || 0) !== this._wdSched) {
+      this._wdFrames = this.framesRendered;
+      this._wdSched = this._aSched || 0;
+      this._lastProgressWall = now;
+    }
+    // A suspended context freezes the clock itself; the
+    // tap-for-sound state owns that case, not the watchdog.
+    if (this.audioCtx && this.audioCtx.state !== 'running') {
+      this._lastProgressWall = now;
+      return;
+    }
+    var raw = this.clockBaseMedia + (this._nowSec() - this.clockBaseCtx);
+    var cap = this._mediaCap(raw);
+    if (raw > cap) {
+      // The clock has outrun presented media (decoder/render
+      // wedge or data starvation): rebase it back to the cap so
+      // position, progress reporting and audio scheduling stay
+      // anchored to the freeze point. When media recovers it
+      // resumes from there instead of being dropped as "late".
+      this.clockBaseCtx += raw - cap;
+      raw = cap;
+    }
+    var hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (hidden) {
+      // rAF stops on a hidden page while audio may legitimately
+      // continue; never fatal there. The cap above still keeps
+      // position truthful, and the 8s visible-page clock starts
+      // when the page returns, giving the render loop its chance
+      // to catch up before any failure is declared.
+      this._lastProgressWall = now;
+      return;
+    }
+    if (now - this._lastProgressWall <= 8000) return;
+    // Nothing rendered or sounded for 8s on a visible page. If
+    // media is queued ahead, the pipeline is wedged — fail with
+    // Retry at the last drawn frame. If nothing is queued, this
+    // is a network stall: position is frozen at the cap and the
+    // buffering state is honest, so keep waiting (the feeder's
+    // in-order segment retry can legitimately take minutes).
+    var vTail = this.vQueue.length ? this.vQueue[this.vQueue.length - 1].timestamp / 1e6 : 0;
+    var aTail = this.aQueue.length ? this.aQueue[this.aQueue.length - 1].timestamp / 1e6 : 0;
+    var dataQueued = vTail > cap + 1 || aTail > cap + 1 || this.frames.length > 1 || this.audioOut.length > 0;
+    if (!dataQueued) return;
+    var err = new Error('playback stalled: no frame or audio progress');
+    err.code = 'playback-stalled';
+    err.retryPos = this._lastDrawnTs != null ? this._lastDrawnTs : Math.max(0, cap - 1);
+    this._fatal(err);
   };
 
   WCPlayer.prototype.bufferedAhead = function () {
@@ -908,6 +1038,7 @@
   WCPlayer.prototype.play = function () {
     if (this.destroyed || this.fatal || !this.paused) return;
     this.paused = false;
+    this._lastProgressWall = performance.now();
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
       // May stay suspended (autoplay policy): the clock then
       // stays frozen and audioState() reports 'suspended' so
@@ -947,6 +1078,8 @@
     this._clearChase();
     var target = Math.max(0, this.duration != null ? Math.min(sec, this.duration - 0.3) : sec);
     var wasPaused = this.paused;
+    this._lastDrawnTs = null;
+    this._lastProgressWall = performance.now();
     this.pausedPos = target;
     this.dropUntilUs = target * 1e6;
     this.started = false;
@@ -1086,6 +1219,7 @@
       audioState: this.audioState(),
       paused: this.paused,
       started: this.started,
+      lastDrawnTs: this._lastDrawnTs,
     };
   };
 
@@ -1150,6 +1284,7 @@
             this.ctx2d.drawImage(pf, 0, 0, this.canvas.width, this.canvas.height);
             this.framesRendered++;
             this._lastDrawn = pf;
+            this._lastDrawnTs = pf.timestamp / 1e6;
           } catch (e) {}
           this._setBuffering(false);
           if (this.hooks.onFirstFrame) this.hooks.onFirstFrame();
@@ -1203,6 +1338,7 @@
           this.ctx2d.drawImage(f, 0, 0, this.canvas.width, this.canvas.height);
           this.framesRendered++;
           this._lastDrawn = f;
+          this._lastDrawnTs = f.timestamp / 1e6;
         } catch (e) {}
       }
       drew = true;
@@ -1224,6 +1360,7 @@
   WCPlayer.prototype._fatal = function (e) {
     if (this.destroyed || this.fatal) return;
     this.fatal = true;
+    if (this._watchdogTimer) { clearInterval(this._watchdogTimer); this._watchdogTimer = null; }
     this.pausedPos = this.position();
     this.paused = true;
     this.started = false;
@@ -1244,6 +1381,7 @@
       var err = e instanceof Error ? e : new Error(String(e && e.message || e));
       if (e && e.code && !err.code) err.code = e.code;
       if (e && e.detail && !err.detail) err.detail = e.detail;
+      if (e && typeof e.retryPos === 'number' && typeof err.retryPos !== 'number') err.retryPos = e.retryPos;
       if (e && e.name && err.name === 'Error') err.name = e.name;
       this.hooks.onError(err);
     }
@@ -1251,6 +1389,7 @@
 
   WCPlayer.prototype.destroy = function () {
     this.destroyed = true;
+    if (this._watchdogTimer) { clearInterval(this._watchdogTimer); this._watchdogTimer = null; }
     this._clearChase();
     if (this._raf) cancelAnimationFrame(this._raf);
     this.feeds.forEach(function (f) { f.destroy(); });

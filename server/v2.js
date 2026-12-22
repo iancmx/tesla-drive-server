@@ -31,6 +31,18 @@ const { createLimiter, hostIsPrivate, validatePublicUrl } = require('./limit');
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const WATCH_URL = (id) => 'https://www.youtube.com/watch?v=' + id;
 
+// Credential-bearing query params must never reach the logs.
+// Jellyfin/Remux spells it ApiKey in stream URLs and api_key in
+// image URLs — a filter for only one spelling leaks the other
+// (the stream-info params log did exactly that). Session ids are
+// capabilities too, so they go as well.
+const SECRET_PARAM_RE = /api_?key|token|session|auth|password|secret/i;
+function redactSecrets(text) {
+  return String(text).replace(
+    /((?:^|[\s?&])(?:api_?key|access_?token|token|play_?session_?id|session_?id|auth|password|secret)=)[^&\s'"]+/gim,
+    '$1<redacted>');
+}
+
 // ---------------------------------------------------------------------
 // Media token store: token -> { url, mime, refresh, expiresAt }
 // A token is a capability: unguessable, short-lived, single-purpose.
@@ -239,7 +251,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
     });
     ff.on('close', (code) => {
       console.log('[v2] ' + doneLog + ' code=' + code + ' sent=' + sent + ' in ' + (Date.now() - t0) + 'ms' +
-        (code && errTail ? ' err=' + errTail.replace(/\s+/g, ' ').slice(0, 300) : ''));
+        (code && errTail ? ' err=' + redactSecrets(errTail).replace(/\s+/g, ' ').slice(0, 300) : ''));
       releaseOnce();
       if (!res.writableEnded) res.end();
     });
@@ -2066,7 +2078,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
         try {
           const u = new URL(rel, 'http://x');
           const keep = [];
-          u.searchParams.forEach((v, k) => { if (!/api_key|token/i.test(k)) keep.push(k + '=' + v); });
+          u.searchParams.forEach((v, k) => { if (!SECRET_PARAM_RE.test(k)) keep.push(k + '=' + v); });
           return keep.join('&').slice(0, 300);
         } catch (e) { return '?'; }
       })();
@@ -2578,7 +2590,7 @@ function registerV2(app, { ytDlp, ffmpegLimit, fetchFeed, mapFlatEntry }) {
       ff.on('close', (code) => {
         clearTimeout(killer);
         if (code === 0 || chunks.length) resolve(Buffer.concat(chunks).toString('utf8'));
-        else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + errTail.trim().replace(/api_key=[^&\s]+/gi, 'api_key=<redacted>').slice(-600)));
+        else reject(new Error('ffmpeg subtitle extract exit ' + code + ': ' + redactSecrets(errTail.trim()).slice(-600)));
       });
       });
     } finally {

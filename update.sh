@@ -91,6 +91,14 @@ fi
 
 # New container is running: the deploy landed, disarm the rollback.
 DEPLOYED=1
+# Record what is actually running. The auto-update guard compares
+# origin/main against this marker, NOT against HEAD: HEAD advances at
+# pull time, before the build, so a failed build used to leave HEAD ==
+# origin and every later guard run no-oped forever (Dec 21, 2026).
+# The marker only moves here, after the new container is up, so a
+# failed deploy is retried on the next guard run even if the rollback
+# above was not armed (dirty tracked tree on Tower).
+git rev-parse HEAD > .deployed-sha 2>/dev/null || true
 
 echo "==> Verifying"
 sleep 2

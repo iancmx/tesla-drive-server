@@ -8,3 +8,4 @@ probe-reports/
 .impeccable/config.local.json
 config/jellyfin-sessions.json
 config/jellyfin-subtitle-cache.json
+.deployed-sha

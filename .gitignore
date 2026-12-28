@@ -9,3 +9,5 @@ probe-reports/
 config/jellyfin-sessions.json
 config/jellyfin-subtitle-cache.json
 .deployed-sha
+.deploy.log
+.deploy.lock
